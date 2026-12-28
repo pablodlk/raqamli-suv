@@ -90,6 +90,19 @@ function buildIrrigations(farmer: Farmer, actions: WaterAction[], now: number): 
   return out;
 }
 
+/** The opening, pauses and closing of the irrigation this action belongs to, oldest first. */
+export function sameIrrigation(action: WaterAction, actions: WaterAction[]): WaterAction[] {
+  const own = actions
+    .filter((a) => a.farmerId === action.farmerId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const at = own.findIndex((a) => a.id === action.id);
+  let from = at;
+  while (from > 0 && own[from - 1].actionType !== 'close') from -= 1;
+  let to = at;
+  while (to < own.length - 1 && own[to].actionType !== 'close') to += 1;
+  return own.slice(from, to + 1);
+}
+
 /** Season reading at a moment, interpolated between the recorded readings. */
 function readingAt(readings: { t: number; v: number }[], t: number): number {
   const next = readings.findIndex((r) => r.t > t);

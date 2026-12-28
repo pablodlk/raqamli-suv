@@ -4,26 +4,30 @@ import { distanceToField, formatM3 } from '../lib/geo';
 import type { Farmer, PhotoProof, SystemSettings } from '../types';
 import { useAuth } from './AuthProvider';
 import { FieldContourMap } from './FieldContourMap';
-import { toPhotoPoint } from '../lib/photoPoints';
+import { hasPosition, toPhotoPoint } from '../lib/photoPoints';
 
 interface PhotoPlaceProps {
   proof: PhotoProof;
   farmer: Farmer | undefined;
   settings: SystemSettings;
+  /** Further photos to show on the same map. */
+  related?: PhotoProof[];
+  isOnline?: boolean;
 }
 
 /** Shows where a photo was taken relative to the field and lets staff accept it as the gate. */
-export function PhotoPlace({ proof, farmer, settings }: PhotoPlaceProps) {
+export function PhotoPlace({ proof, farmer, settings, related, isOnline }: PhotoPlaceProps) {
   const { profile, isLocalSession, isDispatcherOrAdmin } = useAuth();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const points = useMemo(
-    () => (farmer ? [toPhotoPoint(proof, farmer, settings)] : []),
-    [farmer, proof, settings]
+    () => (farmer ? (related ?? [proof]).filter(hasPosition).map((p) => toPhotoPoint(p, farmer, settings)) : []),
+    [farmer, proof, related, settings]
   );
   if (!farmer) return null;
   const distance = distanceToField(proof.lat, proof.lng, farmer);
-  const known = points[0].known;
+  const located = hasPosition(proof);
+  const known = located && toPhotoPoint(proof, farmer, settings).known;
 
   const acceptAsGate = async () => {
     setSaving(true);
@@ -53,10 +57,12 @@ export function PhotoPlace({ proof, farmer, settings }: PhotoPlaceProps) {
       <div className={`text-sm font-semibold ${known ? 'text-emerald-400' : 'text-amber-400'}`}>
         {known
           ? 'Rasm dala yoki suv ochish joyi yonida olingan'
-          : `Rasm boshqa joyda olingan: ${formatM3(distance)} m uzoqda`}
+          : located
+            ? `Rasm boshqa joyda olingan: ${formatM3(distance)} m uzoqda`
+            : 'Rasm olinganda GPS aniqlanmagan'}
       </div>
-      <FieldContourMap farmer={farmer} photoPoints={points} heightClass="h-[260px]" compact />
-      {!known && isDispatcherOrAdmin && (
+      <FieldContourMap farmer={farmer} photoPoints={points} heightClass="h-[300px]" isOnline={isOnline} compact />
+      {located && !known && isDispatcherOrAdmin && (
         <button
           type="button"
           disabled={saving}

@@ -30,6 +30,8 @@ import type { UserProfile, UserRole } from '../types';
 
 const TOKEN_STORAGE_KEY = 'oqava_session_token';
 const CACHED_SESSION_KEY = 'oqava_cached_session_v1';
+// How long after the session itself expires a tablet without internet may keep recording work
+const OFFLINE_GRACE_MS = 23 * 24 * 3600 * 1000;
 
 interface ServerSession {
   uid: string;
@@ -68,7 +70,7 @@ function cacheSession(session: ServerSession | null): void {
 function readCachedSession(): ServerSession | null {
   try {
     const parsed = JSON.parse(localStorage.getItem(CACHED_SESSION_KEY) || 'null') as ServerSession | null;
-    return parsed && parsed.exp > Date.now() ? parsed : null;
+    return parsed && parsed.exp + OFFLINE_GRACE_MS > Date.now() ? parsed : null;
   } catch {
     return null;
   }

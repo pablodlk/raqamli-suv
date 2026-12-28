@@ -1,5 +1,6 @@
-import { distanceToField } from './geo';
-import type { Farmer, PhotoProof, SystemSettings } from '../types';
+import { distanceToField, formatUzTimestamp } from './geo';
+import { NO_FIX } from './gps';
+import type { ActionType, Farmer, PhotoProof, SystemSettings } from '../types';
 
 export interface PhotoPoint {
   id: string;
@@ -12,11 +13,16 @@ export interface PhotoPoint {
   title: string;
 }
 
-const ACTION: Record<PhotoProof['actionType'], string> = {
-  open: 'ochildi',
-  pause: 'pauza',
-  close: 'yopildi',
+export const ACTION_LOOK: Record<ActionType, { label: string; cls: string }> = {
+  open: { label: 'Ochildi', cls: 'bg-emerald-500/15 text-emerald-400' },
+  pause: { label: 'To‘xtatildi', cls: 'bg-amber-500/15 text-amber-400' },
+  close: { label: 'Yopildi', cls: 'bg-rose-500/15 text-rose-400' },
 };
+
+/** False when the photo was saved without a position; its coordinates mean nothing then. */
+export function hasPosition(p: { gpsAccuracy: number }): boolean {
+  return p.gpsAccuracy !== NO_FIX.accuracy;
+}
 
 export function toPhotoPoint(proof: PhotoProof, farmer: Farmer, settings: SystemSettings): PhotoPoint {
   return {
@@ -25,23 +31,6 @@ export function toPhotoPoint(proof: PhotoProof, farmer: Farmer, settings: System
     lng: proof.lng,
     field: { lat: farmer.lat, lng: farmer.lng },
     known: distanceToField(proof.lat, proof.lng, farmer) <= (settings.geofenceMaxMeters || 500),
-    title: `${farmer.contourNumber} ${ACTION[proof.actionType]}`,
+    title: `${ACTION_LOOK[proof.actionType].label} · ${formatUzTimestamp(new Date(proof.createdAt)).replace(/\.\d{4},/, '')}`,
   };
-}
-
-/** The newest photo of every given farmer. */
-export function latestPhotoPoints(
-  proofs: PhotoProof[],
-  farmers: Farmer[],
-  settings: SystemSettings
-): PhotoPoint[] {
-  const newest = new Map<string, PhotoProof>();
-  for (const p of proofs) {
-    const best = newest.get(p.farmerId);
-    if (!best || p.createdAt > best.createdAt) newest.set(p.farmerId, p);
-  }
-  return farmers.flatMap((f) => {
-    const proof = newest.get(f.id);
-    return proof ? [toPhotoPoint(proof, f, settings)] : [];
-  });
 }

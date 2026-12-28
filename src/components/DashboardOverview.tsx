@@ -14,14 +14,10 @@ import {
   ArrowRight,
   CalendarDays,
   CalendarX2,
-  ChevronDown,
-  ChevronUp,
   Clock,
   Database,
   Droplets,
-  Eye,
   FileText,
-  MapPin,
   Users,
   Waves,
   X,
@@ -30,13 +26,14 @@ import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import type { DashboardSection, Farmer, PhotoProof } from '../types';
 import { formatDuration, formatM3, formatUzTimestamp, localDateIso } from '../lib/geo';
 import { getCropColor, normalizeFarmerPlots, shortCropLabel } from '../lib/crops';
-import { isNotIrrigated, summarizeIrrigation } from '../lib/irrigation';
-import { latestPhotoPoints } from '../lib/photoPoints';
+import { isNotIrrigated, liveSeasonM3, sameIrrigation, summarizeIrrigation } from '../lib/irrigation';
+import { ACTION_LOOK, hasPosition, toPhotoPoint } from '../lib/photoPoints';
 import { seedInitialWorkspaceData } from '../lib/seedService';
 import { useAuth } from './AuthProvider';
 import { FieldContourMap, PaxtachiFieldsMap } from './FieldContourMap';
 import { FarmerPassportModal } from './FarmerPassportModal';
-import { PhotoPlace } from './PhotoPlace';
+import { ActionDetailModal } from './ActionDetailModal';
+import { ActivityCard } from './ActivityCard';
 import { UsageCompareCard } from './UsageCompareCard';
 
 interface DashboardOverviewProps {
@@ -56,14 +53,6 @@ const STATUS_LABEL: Record<Farmer['status'], { label: string; textCls: string }>
   over_limit: { label: 'Limitdan oshdi', textCls: 'text-rose-400' },
 };
 
-const proofFarmerId = (proofs: PhotoProof[], id: string) => proofs.find((p) => p.id === id)?.farmerId;
-
-const ACTION_LOOK = {
-  open: { label: 'Ochildi', cls: 'bg-emerald-500/15 text-emerald-400' },
-  pause: { label: 'Pauza', cls: 'bg-amber-500/15 text-amber-400' },
-  close: { label: 'Yopildi', cls: 'bg-slate-500/15 text-slate-300' },
-} as const;
-
 export function DashboardOverview({
   data,
   globalSearch,
@@ -72,11 +61,10 @@ export function DashboardOverview({
 }: DashboardOverviewProps) {
   const { profile, isAdmin } = useAuth();
   const [seeding, setSeeding] = useState(false);
-  const [selectedProof, setSelectedProof] = useState<PhotoProof | null>(null);
+  const [selectedActionId, setSelectedActionId] = useState('');
   const [mapFilter, setMapFilter] = useState<MapStatusFilter>('all');
   const [chartTab, setChartTab] = useState<ChartTab>('farmers');
   const [drawerFarmerId, setDrawerFarmerId] = useState<string>('');
-  const [drawerShowMap, setDrawerShowMap] = useState(false);
   const [passportFarmerId, setPassportFarmerId] = useState<string>('');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -97,7 +85,6 @@ export function DashboardOverview({
   };
 
   const openFarmerDrawer = (farmerId: string) => {
-    setDrawerShowMap(false);
     setDrawerFarmerId(farmerId);
   };
 
@@ -108,6 +95,11 @@ export function DashboardOverview({
   const topFarmers = [...irrigation].sort((a, b) => b.seasonM3 - a.seasonM3).slice(0, 6);
   const dryWeek = useMemo(
     () => summarizeIrrigation(data.farmers, data.waterActions, '7d', nowMs).filter(isNotIrrigated),
+    [data.farmers, data.waterActions, nowMs]
+  );
+  const todayM3 = useMemo(
+    () =>
+      summarizeIrrigation(data.farmers, data.waterActions, 'today', nowMs).reduce((s, x) => s + x.volumeM3, 0),
     [data.farmers, data.waterActions, nowMs]
   );
   const totalUsedM3 = irrigation.reduce((s, x) => s + x.seasonM3, 0);
@@ -137,9 +129,9 @@ export function DashboardOverview({
   const overLimitFarms = useMemo(
     () =>
       data.farmers.filter(
-        (f) => f.status === 'over_limit' || (f.seasonalLimitM3 > 0 && f.usedM3 > f.seasonalLimitM3)
+        (f) => f.status === 'over_limit' || (f.seasonalLimitM3 > 0 && liveSeasonM3(f, nowMs) > f.seasonalLimitM3)
       ),
-    [data.farmers]
+    [data.farmers, nowMs]
   );
   const expiredFarms = useMemo(
     () => openFarms.filter((f) => Boolean(f.plannedEndMs) && nowMs >= (f.plannedEndMs ?? 0)),
@@ -185,7 +177,7 @@ export function DashboardOverview({
     return data.farmers.filter((f) => {
       if (mapFilter === 'over_limit') {
         const isOver =
-          f.status === 'over_limit' || (f.seasonalLimitM3 > 0 && f.usedM3 > f.seasonalLimitM3);
+          f.status === 'over_limit' || (f.seasonalLimitM3 > 0 && liveSeasonM3(f, nowMs) > f.seasonalLimitM3);
         if (!isOver) return false;
       } else if (mapFilter !== 'all' && f.status !== mapFilter) {
         return false;
@@ -198,16 +190,7 @@ export function DashboardOverview({
         f.massif.toLowerCase().includes(q)
       );
     });
-  }, [data.farmers, globalSearch, mapFilter]);
-
-  const photoPoints = useMemo(
-    () => latestPhotoPoints(data.photoProofs, mapFarmers, data.settings),
-    [data.photoProofs, data.settings, mapFarmers]
-  );
-  const drawerPhotoPoints = useMemo(
-    () => photoPoints.filter((p) => proofFarmerId(data.photoProofs, p.id) === drawerFarmerId),
-    [data.photoProofs, drawerFarmerId, photoPoints]
-  );
+  }, [data.farmers, globalSearch, mapFilter, nowMs]);
 
   const statusCounts = useMemo(
     () => ({
@@ -233,11 +216,11 @@ export function DashboardOverview({
   const chartData = useMemo(() => {
     if (chartTab === 'farmers') {
       return [...data.farmers]
-        .sort((a, b) => (b.usedM3 || 0) - (a.usedM3 || 0))
+        .sort((a, b) => liveSeasonM3(b, nowMs) - liveSeasonM3(a, nowMs))
         .slice(0, 7)
         .map((f) => ({
           name: f.contourNumber,
-          sarf: Math.round(f.usedM3 || 0),
+          sarf: Math.round(liveSeasonM3(f, nowMs)),
           limit: Math.round(f.seasonalLimitM3 || 0),
           color: '#0EA5E9',
         }));
@@ -247,7 +230,7 @@ export function DashboardOverview({
       for (const f of data.farmers) {
         const key = f.massif.replace(' massivi', '');
         const prev = m.get(key) ?? { sarf: 0, limit: 0 };
-        prev.sarf += Math.round(f.usedM3 || 0);
+        prev.sarf += Math.round(liveSeasonM3(f, nowMs));
         prev.limit += Math.round(f.seasonalLimitM3 || 0);
         m.set(key, prev);
       }
@@ -269,33 +252,17 @@ export function DashboardOverview({
           sarf: 0,
           color: p.color || getCropColor(p.cropType, idx),
         };
-        prev.sarf = Math.round(prev.sarf + (f.usedM3 || 0) * (p.areaHa / totalHa));
+        prev.sarf = Math.round(prev.sarf + liveSeasonM3(f, nowMs) * (p.areaHa / totalHa));
         cMap.set(label, prev);
       });
     }
     return Array.from(cMap.values()).sort((a, b) => b.sarf - a.sarf);
-  }, [chartTab, data.farmers]);
+  }, [chartTab, data.farmers, nowMs]);
 
-  const recentActions = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
-    return data.waterActions
-      .filter((a) => {
-        if (!q) return true;
-        return (
-          a.farmerName.toLowerCase().includes(q) ||
-          a.operatorName.toLowerCase().includes(q) ||
-          a.contourNumber.toLowerCase().includes(q) ||
-          a.reason.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 6);
-  }, [data.waterActions, globalSearch]);
-
-  const proofById = useMemo(() => {
-    const m = new Map<string, PhotoProof>();
-    for (const p of data.photoProofs) m.set(p.id, p);
-    return m;
-  }, [data.photoProofs]);
+  const proofByAction = useMemo(
+    () => new Map<string, PhotoProof>(data.photoProofs.map((p) => [p.actionId, p])),
+    [data.photoProofs]
+  );
 
   const drawerFarmer = useMemo(
     () => (drawerFarmerId ? data.farmers.find((f) => f.id === drawerFarmerId) ?? null : null),
@@ -305,10 +272,21 @@ export function DashboardOverview({
   const drawerFarmerActions = useMemo(
     () =>
       drawerFarmer
-        ? data.waterActions.filter((a) => a.farmerId === drawerFarmer.id).slice(0, 5)
+        ? data.waterActions
+            .filter((a) => a.farmerId === drawerFarmer.id)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            .slice(0, 5)
         : [],
     [data.waterActions, drawerFarmer]
   );
+  // Where the photos of the field's latest irrigation were taken
+  const drawerPhotoPoints = useMemo(() => {
+    if (!drawerFarmer || drawerFarmerActions.length === 0) return [];
+    return sameIrrigation(drawerFarmerActions[0], data.waterActions)
+      .flatMap((a) => proofByAction.get(a.id) ?? [])
+      .filter(hasPosition)
+      .map((p) => toPhotoPoint(p, drawerFarmer, data.settings));
+  }, [data.settings, data.waterActions, drawerFarmer, drawerFarmerActions, proofByAction]);
 
   const operatorNameByUid = useMemo(() => {
     const m = new Map<string, string>();
@@ -455,6 +433,74 @@ export function DashboardOverview({
         </button>
       </div>
 
+      {/* What happened in the fields today */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <div className="xl:col-span-8">
+          <ActivityCard
+            data={data}
+            globalSearch={globalSearch}
+            todayM3={todayM3}
+            onSelect={setSelectedActionId}
+          />
+        </div>
+
+        <div className="xl:col-span-4 bg-[#111827] border border-[#1E293B] rounded-xl p-4 flex flex-col">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#1E293B]">
+            <h2 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-1.5">
+              <CalendarDays className="w-4 h-4 text-sky-400" />
+              Yaqin navbatlar
+            </h2>
+            {onNavigateSection && (
+              <button
+                type="button"
+                onClick={() => onNavigateSection('schedule')}
+                className="text-xs text-sky-400 hover:text-sky-300 font-medium"
+              >
+                Barchasi
+              </button>
+            )}
+          </div>
+
+          <div className="flex-1 divide-y divide-[#1E293B] overflow-y-auto">
+            {upcomingSchedules.length === 0 ? (
+              <div className="py-10 text-center text-sm text-slate-500">
+                Rejalashtirilgan navbatlar yo‘q.
+              </div>
+            ) : (
+              upcomingSchedules.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => openFarmerDrawer(s.farmerId)}
+                  className="w-full py-3 text-left hover:bg-[#172033]/50 -mx-1 px-1 rounded-lg transition-colors space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-slate-100 truncate">
+                      {s.farmerName}
+                    </span>
+                    <span
+                      className={`text-xs font-medium shrink-0 ${
+                        s.status === 'active' ? 'text-emerald-400' : 'text-sky-400'
+                      }`}
+                    >
+                      {s.status === 'active' ? 'Jarayonda' : 'Rejada'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                    <span className="font-mono tabular-nums truncate">
+                      {s.contourNumber} · {s.date === todayIso ? 'Bugun' : s.date.split('-').reverse().join('.')} {s.startTime}
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-300 shrink-0">
+                      {formatM3(s.plannedM3)} m³
+                    </span>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Map + who received how much */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-8 bg-[#111827] border border-[#1E293B] rounded-xl p-4 space-y-3">
@@ -494,8 +540,6 @@ export function DashboardOverview({
             farmers={mapFarmers}
             selectedFarmerId={drawerFarmerId}
             onSelectFarmer={openFarmerDrawer}
-            photoPoints={photoPoints}
-            onSelectPhoto={(id) => setSelectedProof(proofById.get(id) ?? null)}
             onAssignContour={
               onNavigateSection ? () => onNavigateSection('farmers') : undefined
             }
@@ -560,108 +604,6 @@ export function DashboardOverview({
             })}
             {topFarmers.length === 0 && (
               <div className="py-10 text-center text-sm text-slate-500">Fermerlar hali qo‘shilmagan.</div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        <div className="xl:col-span-7 bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <h2 className="pb-3 border-b border-[#1E293B] text-sm font-semibold text-slate-100">Oxirgi harakatlar</h2>
-          <ul className="divide-y divide-[#1E293B]">
-            {recentActions.map((act) => {
-              const proof = act.photoProofId ? proofById.get(act.photoProofId) : null;
-              const look = ACTION_LOOK[act.actionType];
-              return (
-                <li key={act.id} className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => openFarmerDrawer(act.farmerId)}
-                    className="flex-1 min-w-0 py-2.5 flex items-center gap-3 text-left hover:bg-[#172033]/50 rounded-lg"
-                  >
-                    <span className={`w-20 py-1 rounded-md text-center text-xs font-semibold shrink-0 ${look.cls}`}>
-                      {look.label}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium text-slate-100 truncate">
-                        {act.farmerName} <span className="text-slate-400">{act.contourNumber}</span>
-                      </span>
-                      <span className="block text-xs text-slate-400 truncate">
-                        {formatUzTimestamp(new Date(act.createdAt))} · {act.operatorName}
-                      </span>
-                    </span>
-                  </button>
-                  {proof && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedProof(proof)}
-                      className="p-2 text-sky-400 hover:text-sky-300"
-                      aria-label="Rasmni ko‘rish"
-                    >
-                      <Eye className="w-4 h-4" />
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-            {recentActions.length === 0 && (
-              <li className="py-8 text-center text-sm text-slate-500">Hozircha harakatlar qayd etilmagan.</li>
-            )}
-          </ul>
-        </div>
-
-        <div className="xl:col-span-5 bg-[#111827] border border-[#1E293B] rounded-xl p-4 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#1E293B]">
-            <h2 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-1.5">
-              <CalendarDays className="w-4 h-4 text-sky-400" />
-              Yaqin navbatlar
-            </h2>
-            {onNavigateSection && (
-              <button
-                type="button"
-                onClick={() => onNavigateSection('schedule')}
-                className="text-xs text-sky-400 hover:text-sky-300 font-medium"
-              >
-                Barchasi
-              </button>
-            )}
-          </div>
-
-          <div className="flex-1 divide-y divide-[#1E293B] overflow-y-auto">
-            {upcomingSchedules.length === 0 ? (
-              <div className="py-10 text-center text-sm text-slate-500">
-                Rejalashtirilgan navbatlar yo‘q.
-              </div>
-            ) : (
-              upcomingSchedules.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => openFarmerDrawer(s.farmerId)}
-                  className="w-full py-3 text-left hover:bg-[#172033]/50 -mx-1 px-1 rounded-lg transition-colors space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-slate-100 truncate">
-                      {s.farmerName}
-                    </span>
-                    <span
-                      className={`text-xs font-medium shrink-0 ${
-                        s.status === 'active' ? 'text-emerald-400' : 'text-sky-400'
-                      }`}
-                    >
-                      {s.status === 'active' ? 'Jarayonda' : 'Rejada'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-                    <span className="font-mono tabular-nums truncate">
-                      {s.contourNumber} · {s.date === todayIso ? 'Bugun' : s.date.split('-').reverse().join('.')} {s.startTime}
-                    </span>
-                    <span className="font-mono tabular-nums text-slate-300 shrink-0">
-                      {formatM3(s.plannedM3)} m³
-                    </span>
-                  </div>
-                </button>
-              ))
             )}
           </div>
         </div>
@@ -793,7 +735,7 @@ export function DashboardOverview({
         const plots = normalizeFarmerPlots(drawerFarmer);
         const pct =
           drawerFarmer.seasonalLimitM3 > 0
-            ? Math.min(100, Math.round((drawerFarmer.usedM3 / drawerFarmer.seasonalLimitM3) * 100))
+            ? Math.min(100, Math.round((liveSeasonM3(drawerFarmer, nowMs) / drawerFarmer.seasonalLimitM3) * 100))
             : 0;
         const isExpired =
           drawerFarmer.status === 'open' &&
@@ -859,7 +801,7 @@ export function DashboardOverview({
                 <div className="p-4 rounded-xl bg-[#111827] border border-[#1E293B] space-y-3">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-2xl font-semibold font-mono tabular-nums text-white">
-                      {formatM3(drawerFarmer.usedM3)}{' '}
+                      {formatM3(liveSeasonM3(drawerFarmer, nowMs))}{' '}
                       <span className="text-sm font-normal text-sky-400">m³</span>
                     </span>
                     <span className="text-xs font-mono tabular-nums text-slate-400">
@@ -897,33 +839,19 @@ export function DashboardOverview({
                   ))}
                 </div>
 
-                {/* Collapsible Field Contour Map (collapsed by default) */}
-                <div className="rounded-xl bg-[#111827] border border-[#1E293B] overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setDrawerShowMap((v) => !v)}
-                    className="w-full px-4 py-2.5 flex items-center justify-between text-sm font-medium text-slate-100 hover:bg-[#172033]/60"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <MapPin className="w-4 h-4 text-sky-400" />
-                      Dala xaritasi
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-xs text-sky-300">
-                      {drawerShowMap ? 'Yashirish' : 'Ochish'}
-                      {drawerShowMap ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                    </span>
-                  </button>
-                  {drawerShowMap && (
-                    <div className="p-3 pt-2 border-t border-slate-800">
-                      <FieldContourMap
-                        farmer={drawerFarmer}
-                        photoPoints={drawerPhotoPoints}
-                        heightClass="h-[250px]"
-                        isOnline={isOnline}
-                        compact
-                      />
-                    </div>
-                  )}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-400">
+                    {drawerPhotoPoints.length > 0
+                      ? 'Dala xaritasi va oxirgi sug‘orishda rasm olingan joylar'
+                      : 'Dala xaritasi'}
+                  </div>
+                  <FieldContourMap
+                    farmer={drawerFarmer}
+                    photoPoints={drawerPhotoPoints}
+                    heightClass="h-[280px]"
+                    isOnline={isOnline}
+                    compact
+                  />
                 </div>
 
                 <div className="space-y-2">
@@ -935,32 +863,32 @@ export function DashboardOverview({
                   ) : (
                     <div className="divide-y divide-[#1E293B] rounded-xl bg-[#111827] border border-[#1E293B] px-3.5">
                       {drawerFarmerActions.map((act) => {
-                        const proof = act.photoProofId ? proofById.get(act.photoProofId) : null;
+                        const proof = proofByAction.get(act.id);
                         return (
-                          <div key={act.id} className="py-2.5 flex items-start justify-between gap-2 text-xs">
-                            <div className="min-w-0">
-                              <div className="text-slate-200 font-medium">
-                                {act.actionType === 'open'
-                                  ? 'Ochildi'
-                                  : act.actionType === 'pause'
-                                    ? 'Pauza'
-                                    : 'Yopildi'}{' '}
-                                · <span className="text-slate-400 font-normal">{act.reason}</span>
-                              </div>
-                              <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          <button
+                            key={act.id}
+                            type="button"
+                            onClick={() => setSelectedActionId(act.id)}
+                            className="w-full py-2.5 flex items-center gap-3 text-left text-xs hover:bg-[#172033]/50"
+                          >
+                            <span className="flex-1 min-w-0">
+                              <span className="block text-slate-200 font-medium">
+                                {ACTION_LOOK[act.actionType].label} ·{' '}
+                                <span className="text-slate-400 font-normal">{act.reason}</span>
+                              </span>
+                              <span className="block text-[11px] text-slate-400 mt-0.5 tabular-nums">
                                 {formatUzTimestamp(new Date(act.createdAt))} · {act.operatorName}
-                              </div>
-                            </div>
+                              </span>
+                            </span>
                             {proof && (
-                              <button
-                                type="button"
-                                onClick={() => setSelectedProof(proof)}
-                                className="text-sky-400 hover:text-sky-300 shrink-0"
-                              >
-                                <Eye className="w-4 h-4" />
-                              </button>
+                              <img
+                                src={proof.dataUrl}
+                                alt=""
+                                loading="lazy"
+                                className="w-14 h-11 rounded-md object-cover bg-black shrink-0"
+                              />
                             )}
-                          </div>
+                          </button>
                         );
                       })}
                     </div>
@@ -996,40 +924,16 @@ export function DashboardOverview({
         );
       })()}
 
-      {/* Photo Proof Viewer */}
-      {selectedProof && (
-        <div className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4">
-          <div className="max-w-lg w-full max-h-full overflow-y-auto bg-[#111827] border border-[#1E293B] rounded-xl">
-            <div className="px-4 py-3 border-b border-[#1E293B] flex items-center justify-between">
-              <div className="text-sm font-semibold text-slate-100">{selectedProof.farmerName}</div>
-              <button
-                type="button"
-                onClick={() => setSelectedProof(null)}
-                className="p-1 rounded hover:bg-slate-800"
-              >
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
-            </div>
-            <img
-              src={selectedProof.dataUrl}
-              alt={selectedProof.reason}
-              className="w-full max-h-96 object-contain bg-black"
-            />
-            <div className="p-4 text-xs text-slate-300 space-y-1">
-              <div>{selectedProof.reason}</div>
-              <div className="font-mono text-slate-400">
-                {selectedProof.capturedAtLabel} · {selectedProof.lat.toFixed(4)} N,{' '}
-                {selectedProof.lng.toFixed(4)} E
-              </div>
-            </div>
-            <PhotoPlace
-              proof={selectedProof}
-              farmer={data.farmers.find((f) => f.id === selectedProof.farmerId)}
-              settings={data.settings}
-            />
-          </div>
-        </div>
+      {selectedActionId && (
+        <ActionDetailModal
+          key={selectedActionId}
+          data={data}
+          actionId={selectedActionId}
+          isOnline={isOnline}
+          onClose={() => setSelectedActionId('')}
+        />
       )}
+
       {/* Single-farmer Printable PDF Passport */}
       {passportFarmerId && (() => {
         const pf = data.farmers.find((f) => f.id === passportFarmerId);

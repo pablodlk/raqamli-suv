@@ -16,7 +16,7 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { SettingsView } from './components/SettingsView';
 import { useWorkspaceData } from './hooks/useWorkspaceData';
 import { patchDocRecord } from './lib/dataOps';
-import { loadOfflineQueue } from './lib/offlineQueue';
+import { usePendingItems } from './hooks/usePendingItems';
 import { applyThemeToDom, readStoredTheme } from './lib/theme';
 import type { DashboardSection, WorkspaceMode } from './types';
 
@@ -27,9 +27,7 @@ function MainApp() {
   const [activeSection, setActiveSection] = useState<DashboardSection>('overview');
   const [globalSearch, setGlobalSearch] = useState('');
   const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [offlinePendingCount, setOfflinePendingCount] = useState(
-    () => loadOfflineQueue().length
-  );
+  const pendingItems = usePendingItems();
   const [notifOpen, setNotifOpen] = useState(false);
 
   useEffect(() => {
@@ -143,7 +141,7 @@ function MainApp() {
       activeIncidentsCount={activeIncidentsCount}
       unreadNotificationsCount={unreadNotifs}
       isOnline={isOnline}
-      offlinePendingCount={offlinePendingCount}
+      offlinePendingCount={pendingItems.length}
       onOpenNotifications={openNotifications}
     >
       {data.error && (
@@ -157,7 +155,7 @@ function MainApp() {
           data={data}
           globalSearch={globalSearch}
           isOnline={isOnline}
-          onQueueCountChange={setOfflinePendingCount}
+          pendingItems={pendingItems}
         />
       ) : (
         renderSection()

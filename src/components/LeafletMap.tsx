@@ -16,14 +16,25 @@ export interface MapShape {
   onClick?: () => void;
 }
 
+export type CaptionSide = 'above' | 'below' | 'right' | 'left';
+
+export const CAPTION_CLASS: Record<CaptionSide, string> = {
+  above: 'bottom-full mb-1 left-1/2 -translate-x-1/2',
+  below: 'top-full mt-1 left-1/2 -translate-x-1/2',
+  right: 'left-full ml-1 top-1/2 -translate-y-1/2',
+  left: 'right-full mr-1 top-1/2 -translate-y-1/2',
+};
+
 export interface MapLabel {
   id: string;
   at: LatLngPoint;
   lines: string[];
   color: string;
   selected?: boolean;
-  /** Drawn as a round camera pin with the first line as its tooltip. */
+  /** Drawn as a round camera pin with the first line beside it. */
   camera?: boolean;
+  /** Side of the pin its caption goes to, so that photos taken at one spot stay readable. */
+  captionSide?: CaptionSide;
   /** Hidden below this zoom level. */
   minZoom?: number;
   onClick?: () => void;
@@ -50,7 +61,11 @@ function labelElement(label: MapLabel): HTMLElement {
     box.className = 'absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-base shadow-lg';
     box.style.cssText = `background:${label.color};border:2px solid #fff`;
     box.textContent = '📷';
-    box.title = label.lines[0];
+    const caption = document.createElement('div');
+    caption.className = `absolute ${CAPTION_CLASS[label.captionSide ?? 'above']} px-2 py-0.5 rounded whitespace-nowrap text-[11px] font-semibold`;
+    caption.style.cssText = 'color:#fff;background:rgba(2,6,23,.9)';
+    caption.textContent = label.lines[0];
+    box.append(caption);
     return box;
   }
   box.className = `absolute -translate-x-1/2 -translate-y-1/2 px-2 py-1 rounded-md border shadow-lg whitespace-nowrap text-[11px] leading-tight`;
@@ -102,16 +117,19 @@ export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey, satellite }
           L.tileLayer(`${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`, {
             maxZoom: 19,
             maxNativeZoom: 17,
+            crossOrigin: 'anonymous', // lets the service worker keep tiles for offline use
             attribution: 'Tiles &copy; Esri, Maxar, Earthstar Geographics',
           }),
           L.tileLayer(`${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, {
             maxZoom: 19,
             maxNativeZoom: 17,
+            crossOrigin: 'anonymous',
           }),
         ]
       : [
           L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
             maxZoom: 19,
+            crossOrigin: 'anonymous',
             attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
           }),
         ];

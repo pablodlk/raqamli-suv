@@ -1,5 +1,7 @@
 import type { OfflinePendingAction } from '../types';
 
+// Older versions kept offline actions in this separate queue. New actions go straight
+// to the outbox; TabletView moves whatever is still stored here over to it.
 const QUEUE_KEY = 'oqava_suv_offline_queue_v1';
 const SYNCED_KEY = 'oqava_suv_offline_synced_v1';
 
@@ -7,76 +9,38 @@ export interface SyncedQueueRecord {
   localId: string;
   farmerName: string;
   contourNumber: string;
-  actionType: OfflinePendingAction['actionType'];
   reason: string;
-  capturedAtLabel: string;
-  syncedAt: string;
+  /** Why the server refused it; absent when it was accepted. */
+  rejected?: string;
 }
 
-export function loadOfflineQueue(): OfflinePendingAction[] {
+function readList<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(QUEUE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
-export function saveOfflineQueue(items: OfflinePendingAction[]): void {
-  try {
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
-  } catch {
-    try {
-      localStorage.setItem(QUEUE_KEY, JSON.stringify(items.slice(-5)));
-    } catch {
-      // Ignore if still full
-    }
-  }
+export function loadLegacyQueue(): OfflinePendingAction[] {
+  return readList<OfflinePendingAction>(QUEUE_KEY);
 }
 
-export function enqueueOfflineAction(item: OfflinePendingAction): OfflinePendingAction[] {
-  const current = loadOfflineQueue();
-  const next = [...current, item];
-  saveOfflineQueue(next);
-  return next;
-}
-
-export function removeOfflineAction(localId: string): OfflinePendingAction[] {
-  const next = loadOfflineQueue().filter((x) => x.localId !== localId);
-  saveOfflineQueue(next);
-  return next;
+export function removeLegacyAction(localId: string): void {
+  // Always shorter than what is stored, so this cannot run out of space
+  localStorage.setItem(QUEUE_KEY, JSON.stringify(loadLegacyQueue().filter((x) => x.localId !== localId)));
 }
 
 export function loadSyncedHistory(): SyncedQueueRecord[] {
-  try {
-    const raw = localStorage.getItem(SYNCED_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return readList<SyncedQueueRecord>(SYNCED_KEY);
 }
 
-export function recordSyncedItem(item: OfflinePendingAction): SyncedQueueRecord[] {
-  const next: SyncedQueueRecord[] = [
-    {
-      localId: item.localId,
-      farmerName: item.farmerName,
-      contourNumber: item.contourNumber,
-      actionType: item.actionType,
-      reason: item.reason,
-      capturedAtLabel: item.capturedAtLabel,
-      syncedAt: new Date().toISOString(),
-    },
-    ...loadSyncedHistory(),
-  ].slice(0, 15);
+export function recordSyncedItem(item: SyncedQueueRecord): void {
+  const next = [item, ...loadSyncedHistory().filter((x) => x.localId !== item.localId)].slice(0, 15);
   try {
     localStorage.setItem(SYNCED_KEY, JSON.stringify(next));
   } catch {
-    // Ignore
+    // Only a convenience list
   }
-  return next;
 }

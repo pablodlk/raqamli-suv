@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { saveDocRecord, patchDocRecord } from '../lib/dataOps';
+import { getFreshFix, NO_FIX, toGpsFix, type GpsFix } from '../lib/gps';
 import { createPhotoMap } from '../lib/photoMap';
 import {
   distanceToField,
@@ -35,14 +36,8 @@ import {
   formatM3,
   formatUzTimestamp,
 } from '../lib/geo';
-import {
-  enqueueOfflineAction,
-  loadOfflineQueue,
-  loadSyncedHistory,
-  recordSyncedItem,
-  removeOfflineAction,
-  type SyncedQueueRecord,
-} from '../lib/offlineQueue';
+import { loadLegacyQueue, loadSyncedHistory, removeLegacyAction } from '../lib/offlineQueue';
+import { flushOutbox, setOutboxOwner, waitForDelivery } from '../lib/outbox';
 import {
   CROP_CATEGORIES,
   OTHER_CROP_VALUE,
@@ -53,7 +48,8 @@ import {
   shortCropLabel,
 } from '../lib/crops';
 import { FieldContourMap, PaxtachiFieldsMap } from './FieldContourMap';
-import type { ActionType, CropPlot, Farmer, OfflinePendingAction } from '../types';
+import type { ActionType, CropPlot, Farmer } from '../types';
+import type { PendingItem } from '../hooks/usePendingItems';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useTabletTelemetry } from '../hooks/useTabletTelemetry';
 import { useAuth } from './AuthProvider';
@@ -63,8 +59,11 @@ interface TabletViewProps {
   data: WorkspaceData;
   globalSearch: string;
   isOnline: boolean;
-  onQueueCountChange: (count: number) => void;
+  pendingItems: PendingItem[];
 }
+
+const GPS_MISSING =
+  'GPS signali topilmadi. Joylashuvga ruxsat bering, ochiq joyga chiqing va rasmni qayta oling.';
 
 const DURATION_PRESETS = [1, 2, 3, 5, 7, 10];
 
@@ -122,7 +121,7 @@ export function TabletView({
   data,
   globalSearch,
   isOnline,
-  onQueueCountChange,
+  pendingItems,
 }: TabletViewProps) {
   const { profile, isLocalSession } = useAuth();
   const [selectedFarmerId, setSelectedFarmerId] = useState<string>('');
@@ -142,18 +141,18 @@ export function TabletView({
   const [capturedAtLabel, setCapturedAtLabel] = useState('');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [gps, setGps] = useState({ lat: 40.053658, lng: 65.637634, accuracy: 999 });
-  // Until the first real fix the coordinates above are only a map centre, never evidence
-  const [gpsReady, setGpsReady] = useState(false);
-  const batteryPercent = useTabletTelemetry(isLocalSession, gpsReady ? gps : null);
+  const [gps, setGps] = useState<GpsFix | null>(null);
+  // Where the photo was taken; the operator may walk away before confirming
+  const [photoFix, setPhotoFix] = useState<GpsFix | null>(null);
+  const [locating, setLocating] = useState(false);
+  const captureRun = useRef(0);
+  const batteryPercent = useTabletTelemetry(isLocalSession, gps);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [queue, setQueue] = useState<OfflinePendingAction[]>(() => loadOfflineQueue());
-  const [syncedHistory, setSyncedHistory] = useState<SyncedQueueRecord[]>(() =>
-    loadSyncedHistory()
-  );
+  // Re-read whenever something has been delivered
+  const syncedHistory = useMemo(() => loadSyncedHistory(), [pendingItems]);
   const [queueOpen, setQueueOpen] = useState(false);
   const [activeSection, setActiveSection] = useState<'open_fields' | 'farmers' | 'map'>('open_fields');
   const [listening, setListening] = useState(false);
@@ -166,6 +165,7 @@ export function TabletView({
   const [sosNote, setSosNote] = useState('');
   const [sosFarmerId, setSosFarmerId] = useState('');
   const [sosPhotoDataUrl, setSosPhotoDataUrl] = useState('');
+  const [sosPhotoFix, setSosPhotoFix] = useState<GpsFix | null>(null);
   const [sosCapturedLabel, setSosCapturedLabel] = useState('');
   const [sosCameraActive, setSosCameraActive] = useState(false);
   const [sosCameraError, setSosCameraError] = useState<string | null>(null);
@@ -187,17 +187,12 @@ export function TabletView({
     if (!navigator.geolocation) return;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        setGps({
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-          accuracy: Math.max(1, Math.round(pos.coords.accuracy * 10) / 10),
-        });
-        setGpsReady(true);
+        setGps(toGpsFix(pos));
       },
       () => {
-        // Keep last known coords
+        // Its age is shown on screen, and evidence always uses a fresh position
       },
-      { enableHighAccuracy: true, maximumAge: 10000 }
+      { enableHighAccuracy: true, maximumAge: 0 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
   }, []);
@@ -358,13 +353,21 @@ export function TabletView({
     };
   };
 
-  const syncOfflineQueue = async () => {
-    const current = loadOfflineQueue();
-    if (current.length === 0 || !isOnline) return;
+  const sendPendingNow = async () => {
     setSyncing(true);
-    let syncedCount = 0;
     try {
-      for (const item of current) {
+      await flushOutbox();
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  /** Moves actions stored by older versions of the app into the outbox. */
+  const migrateLegacyQueue = async () => {
+    if (!profile) return;
+    if (isLocalSession) setOutboxOwner(profile.uid);
+    try {
+      for (const item of loadLegacyQueue().filter((x) => x.operatorUid === profile.uid)) {
         if (item.kind === 'crop_update') {
           await patchDocRecord(isLocalSession, 'farmers', item.farmerId, {
             ...(item.nextCropType ? { cropType: item.nextCropType } : {}),
@@ -373,15 +376,11 @@ export function TabletView({
               : {}),
             updatedAt: new Date().toISOString(),
           });
-          const nextHist = recordSyncedItem(item);
-          setSyncedHistory(nextHist);
-          const nextQ = removeOfflineAction(item.localId);
-          setQueue(nextQ);
-          onQueueCountChange(nextQ.length);
-          syncedCount += 1;
+          removeLegacyAction(item.localId);
           continue;
         }
-        const actionId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        // Same id on a repeated run, so an interrupted move cannot duplicate the action
+        const actionId = `act_${item.localId}_${item.operatorUid}`.slice(0, 90);
         const proofId = item.photoDataUrl ? `ph_${actionId}` : '';
 
         await saveDocRecord(isLocalSession, 'waterActions', actionId, {
@@ -447,31 +446,17 @@ export function TabletView({
           updatedAt: new Date().toISOString(),
         });
 
-        const nextHist = recordSyncedItem(item);
-        setSyncedHistory(nextHist);
-        const nextQ = removeOfflineAction(item.localId);
-        setQueue(nextQ);
-        onQueueCountChange(nextQ.length);
-        syncedCount += 1;
-      }
-      if (syncedCount > 0) {
-        setFeedback(`${syncedCount} ta oflayn amal serverga sinxronlandi.`);
+        removeLegacyAction(item.localId);
       }
     } catch (err) {
-      setFeedback(
-        err instanceof Error ? err.message : 'Sinxronlashda xatolik yuz berdi'
-      );
-    } finally {
-      setSyncing(false);
+      setFeedback(err instanceof Error ? err.message : 'Sinxronlashda xatolik yuz berdi');
     }
   };
 
   useEffect(() => {
-    if (isOnline && queue.length > 0) {
-      void syncOfflineQueue();
-    }
+    void migrateLegacyQueue();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOnline]);
+  }, []);
 
   const startLiveCamera = async () => {
     setCameraError(null);
@@ -493,7 +478,7 @@ export function TabletView({
     }
   };
 
-  const captureWatermarkedPhoto = () => {
+  const captureWatermarkedPhoto = async () => {
     if (!videoRef.current || !selectedFarmer || !profile) return;
     const video = videoRef.current;
     const w = 640;
@@ -505,6 +490,19 @@ export function TabletView({
     if (!ctx) return;
 
     ctx.drawImage(video, 0, 0, w, h);
+    // The picture is taken now; the position must belong to this same moment
+    const tsLabel = formatUzTimestamp(new Date());
+    stopCamera();
+    captureRun.current += 1;
+    const run = captureRun.current;
+    setLocating(true);
+    const fix = await getFreshFix(gps);
+    if (run !== captureRun.current) return; // cancelled meanwhile
+    setLocating(false);
+    if (!fix && data.settings.requireGpsStamp) {
+      setCameraError(GPS_MISSING);
+      return;
+    }
 
     const grad = ctx.createLinearGradient(0, h - 96, 0, h);
     grad.addColorStop(0, 'rgba(0,0,0,0)');
@@ -512,7 +510,6 @@ export function TabletView({
     ctx.fillStyle = grad;
     ctx.fillRect(0, h - 96, w, 96);
 
-    const tsLabel = formatUzTimestamp(new Date());
     ctx.fillStyle = '#EF4444';
     ctx.fillRect(14, 14, 128, 24);
     ctx.fillStyle = '#FFFFFF';
@@ -525,19 +522,19 @@ export function TabletView({
     ctx.fillStyle = '#BAE6FD';
     ctx.font = '12px monospace';
     ctx.fillText(
-      gpsReady ? `GPS: ${gps.lat.toFixed(4)} N, ${gps.lng.toFixed(4)} E (±${gps.accuracy}m)` : 'GPS ANIQLANMADI',
+      fix ? `GPS: ${fix.lat.toFixed(6)} N, ${fix.lng.toFixed(6)} E (±${fix.accuracy}m)` : 'GPS ANIQLANMADI',
       14,
       h - 26
     );
     ctx.fillStyle = '#E2E8F0';
     ctx.fillText(`${tsLabel} · ${profile.displayName} (#${profile.tabletId})`, 14, h - 10);
 
-    const photoMap = gpsReady ? createPhotoMap(selectedFarmer, { lat: gps.lat, lng: gps.lng }) : null;
+    const photoMap = fix ? createPhotoMap(selectedFarmer, fix) : null;
     photoMap?.draw(ctx, w - 190, 14);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.62);
     setPhotoDataUrl(dataUrl);
+    setPhotoFix(fix);
     setCapturedAtLabel(tsLabel);
-    stopCamera();
 
     void photoMap?.loadTiles().then((tiles) => {
       if (tiles.length === 0) return;
@@ -673,47 +670,6 @@ export function TabletView({
       setPlotEditError(result.error);
       return;
     }
-    if (!isOnline) {
-      const nowIso = new Date().toISOString();
-      const queued = enqueueOfflineAction({
-        localId: `crop_${Date.now()}`,
-        kind: 'crop_update',
-        farmerId: selectedFarmer.id,
-        farmerName: selectedFarmer.name,
-        farmName: selectedFarmer.farmName,
-        contourNumber: selectedFarmer.contourNumber,
-        massif: selectedFarmer.massif,
-        operatorUid: profile?.uid ?? '',
-        operatorName: profile?.displayName ?? '',
-        tabletId: profile?.tabletId ?? '',
-        actionType: 'open',
-        reason: `Ekin yangilandi: ${result.primaryCrop}`,
-        volumeM3: 0,
-        flowRateLps: selectedFarmer.flowRateLps,
-        durationSeconds: 0,
-        lat: gps.lat,
-        lng: gps.lng,
-        gpsAccuracy: gps.accuracy,
-        antiFraudFlag: 'verified',
-        distanceFromContourM: 0,
-        photoDataUrl: '',
-        capturedAtLabel: formatUzTimestamp(new Date()),
-        createdAt: nowIso,
-        nextStatus: selectedFarmer.status,
-        nextSessionStartMs: selectedFarmer.sessionStartMs ?? 0,
-        nextAccumulatedSeconds: selectedFarmer.accumulatedSeconds ?? 0,
-        nextCropType: result.primaryCrop,
-        nextCropPlots: result.plots,
-        nextTodayUsedM3: selectedFarmer.todayUsedM3,
-        nextUsedM3: selectedFarmer.usedM3,
-        nextFlowRateLps: selectedFarmer.flowRateLps,
-      });
-      setQueue(queued);
-      onQueueCountChange(queued.length);
-      setEditingPlots(false);
-      setFeedback('Oflayn rejim: ekin va gektar o‘zgarishi navbatga saqlandi, internet kelganda yuboriladi.');
-      return;
-    }
     setPlotSaving(true);
     setPlotEditError(null);
     try {
@@ -729,7 +685,11 @@ export function TabletView({
       setSelectedCrop(matched.selected);
       setCustomCrop(matched.custom);
       setEditingPlots(false);
-      setFeedback('Ekin va gektarlar saqlandi.');
+      setFeedback(
+        isOnline
+          ? 'Ekin va gektarlar saqlandi.'
+          : 'Ekin va gektarlar planshetda saqlandi, internet kelganda yuboriladi.'
+      );
     } catch (err) {
       setPlotEditError(err instanceof Error ? err.message : 'Saqlashda xatolik');
     } finally {
@@ -774,8 +734,15 @@ export function TabletView({
     }, 50);
   };
 
+  const cancelPhotoCapture = () => {
+    captureRun.current += 1;
+    setLocating(false);
+  };
+
   const cancelActionPanel = () => {
     stopCamera();
+    cancelPhotoCapture();
+    setCameraError(null);
     setPendingAction(null);
     setEditingPlots(false);
     setPlotEditError(null);
@@ -867,10 +834,14 @@ export function TabletView({
 
     // Being far away does not block: water is often opened at a gate outside the field.
     // Such an action is flagged and shown on the dispatcher's map instead.
-    if (data.settings.requireGpsStamp && !gpsReady) {
-      setFeedback('GPS aniqlanmadi. Joylashuvga ruxsat bering va ochiq joyda qayta urinib ko‘ring.');
+    setSaving(true);
+    const fix = photoDataUrl ? photoFix : await getFreshFix(gps);
+    if (!fix && data.settings.requireGpsStamp) {
+      setSaving(false);
+      setFeedback(GPS_MISSING);
       return;
     }
+    const place = fix ?? NO_FIX;
 
     const effectiveDays =
       pendingAction === 'open'
@@ -888,16 +859,15 @@ export function TabletView({
 
     const nextFarmerCropType = primaryCropFromEditor || resolvedCrop;
 
-    setSaving(true);
     setFeedback(null);
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
     const live = computeLiveMetrics(selectedFarmer);
     const { flag, distanceMeters } = evaluateAntiFraud(
-      gps.lat,
-      gps.lng,
+      place.lat,
+      place.lng,
       selectedFarmer,
-      gps.accuracy,
+      place.accuracy,
       data.settings
     );
 
@@ -922,50 +892,6 @@ export function TabletView({
           ? selectedFarmer.plannedEndMs ?? 0
           : 0;
 
-    if (!isOnline) {
-      const offlineItem: OfflinePendingAction = {
-        localId: `off_${now}`,
-        farmerId: selectedFarmer.id,
-        farmerName: selectedFarmer.name,
-        farmName: selectedFarmer.farmName,
-        contourNumber: selectedFarmer.contourNumber,
-        massif: selectedFarmer.massif,
-        operatorUid: profile.uid,
-        operatorName: profile.displayName,
-        tabletId: profile.tabletId,
-        actionType: pendingAction,
-        reason: actionReason,
-        volumeM3: live.liveUsedM3,
-        flowRateLps: nextFlowRateLps,
-        durationSeconds: live.totalSec,
-        lat: gps.lat,
-        lng: gps.lng,
-        gpsAccuracy: gps.accuracy,
-        antiFraudFlag: flag,
-        distanceFromContourM: distanceMeters,
-        photoDataUrl,
-        capturedAtLabel: capturedAtLabel || formatUzTimestamp(new Date(now)),
-        createdAt: nowIso,
-        nextStatus,
-        nextSessionStartMs,
-        nextAccumulatedSeconds,
-        nextPlannedDurationDays,
-        nextPlannedEndMs,
-        nextCropType: nextFarmerCropType,
-        ...(updatedCropPlots ? { nextCropPlots: updatedCropPlots } : {}),
-        nextTodayUsedM3: live.liveTodayM3,
-        nextUsedM3: live.liveUsedM3,
-        nextFlowRateLps,
-      };
-      const nextQ = enqueueOfflineAction(offlineItem);
-      setQueue(nextQ);
-      onQueueCountChange(nextQ.length);
-      setSaving(false);
-      cancelActionPanel();
-      setFeedback('Internet yo‘q — amal planshetda saqlandi, aloqa kelgach yuboriladi.');
-      return;
-    }
-
     const actionId = `act_${now}_${Math.random().toString(36).slice(2, 6)}`;
     const proofId = photoDataUrl ? `ph_${actionId}` : '';
 
@@ -987,12 +913,12 @@ export function TabletView({
         plannedDurationDays: nextPlannedDurationDays,
         hasPhoto: Boolean(photoDataUrl),
         photoProofId: proofId,
-        lat: gps.lat,
-        lng: gps.lng,
-        gpsAccuracy: gps.accuracy,
+        lat: place.lat,
+        lng: place.lng,
+        gpsAccuracy: place.accuracy,
         antiFraudFlag: flag,
         distanceFromContourM: distanceMeters,
-        syncedFromOffline: false,
+        syncedFromOffline: !isOnline,
         createdAt: nowIso,
       });
 
@@ -1007,9 +933,9 @@ export function TabletView({
           massif: selectedFarmer.massif,
           actionType: pendingAction,
           reason: actionReason,
-          lat: gps.lat,
-          lng: gps.lng,
-          gpsAccuracy: gps.accuracy,
+          lat: place.lat,
+          lng: place.lng,
+          gpsAccuracy: place.accuracy,
           dataUrl: photoDataUrl,
           capturedAtLabel: capturedAtLabel || formatUzTimestamp(new Date(now)),
           createdAt: nowIso,
@@ -1032,12 +958,14 @@ export function TabletView({
       });
 
       cancelActionPanel();
-      setFeedback(
+      const done =
         pendingAction === 'open'
           ? `Suv ${effectiveDays} kun muddatga ochildi (${resolvedCrop}).`
           : pendingAction === 'pause'
             ? 'Suv vaqtincha to‘xtatildi.'
-            : 'Suv yakuniy yopildi.'
+            : 'Suv yakuniy yopildi.';
+      setFeedback(
+        isOnline ? done : `${done} Internet yo‘q — amal planshetda saqlandi, aloqa kelgach yuboriladi.`
       );
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Saqlashda xatolik');
@@ -1078,6 +1006,7 @@ export function TabletView({
 
   const closeSosModal = () => {
     stopSosCamera();
+    cancelPhotoCapture();
     setSosOpen(false);
   };
 
@@ -1101,7 +1030,7 @@ export function TabletView({
     }
   };
 
-  const captureSosPhoto = () => {
+  const captureSosPhoto = async () => {
     if (!sosVideoRef.current || !profile) return;
     const targetFarmer = data.farmers.find((f) => f.id === sosFarmerId);
     const w = 640;
@@ -1113,13 +1042,21 @@ export function TabletView({
     if (!ctx) return;
 
     ctx.drawImage(sosVideoRef.current, 0, 0, w, h);
+    // The picture is taken now; the position must belong to this same moment
+    const tsLabel = formatUzTimestamp(new Date());
+    stopSosCamera();
+    captureRun.current += 1;
+    const run = captureRun.current;
+    setLocating(true);
+    const fix = await getFreshFix(gps);
+    if (run !== captureRun.current) return; // cancelled meanwhile
+    setLocating(false);
     const grad = ctx.createLinearGradient(0, h - 96, 0, h);
     grad.addColorStop(0, 'rgba(0,0,0,0)');
     grad.addColorStop(1, 'rgba(2,6,23,0.92)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, h - 96, w, 96);
 
-    const tsLabel = formatUzTimestamp(new Date());
     ctx.fillStyle = '#E11D48';
     ctx.fillRect(14, 14, 144, 24);
     ctx.fillStyle = '#FFFFFF';
@@ -1138,7 +1075,7 @@ export function TabletView({
     ctx.fillStyle = '#FECDD3';
     ctx.font = '12px monospace';
     ctx.fillText(
-      gpsReady ? `GPS: ${gps.lat.toFixed(4)} N, ${gps.lng.toFixed(4)} E (±${gps.accuracy}m)` : 'GPS ANIQLANMADI',
+      fix ? `GPS: ${fix.lat.toFixed(6)} N, ${fix.lng.toFixed(6)} E (±${fix.accuracy}m)` : 'GPS ANIQLANMADI',
       14,
       h - 26
     );
@@ -1146,8 +1083,8 @@ export function TabletView({
     ctx.fillText(`${tsLabel} · ${profile.displayName} (#${profile.tabletId})`, 14, h - 10);
 
     setSosPhotoDataUrl(canvas.toDataURL('image/jpeg', 0.62));
+    setSosPhotoFix(fix);
     setSosCapturedLabel(tsLabel);
-    stopSosCamera();
   };
 
   const submitSosReport = async () => {
@@ -1202,17 +1139,22 @@ export function TabletView({
           massif,
           actionType: 'pause',
           reason: `AVARIYA ${code}: ${combinedReason}`.slice(0, 300),
-          lat: gps.lat,
-          lng: gps.lng,
-          gpsAccuracy: gps.accuracy,
+          lat: (sosPhotoFix ?? NO_FIX).lat,
+          lng: (sosPhotoFix ?? NO_FIX).lng,
+          gpsAccuracy: (sosPhotoFix ?? NO_FIX).accuracy,
           dataUrl: sosPhotoDataUrl,
           capturedAtLabel: sosCapturedLabel || formatUzTimestamp(new Date(now)),
           createdAt: nowIso,
         });
       }
 
+      const delivered = isLocalSession ? await waitForDelivery() : navigator.onLine;
       closeSosModal();
-      setFeedback(`Avariya xabari (${code}) dispatcherga yuborildi.`);
+      setFeedback(
+        delivered
+          ? `Avariya xabari (${code}) dispatcherga yuborildi.`
+          : `Avariya xabari (${code}) HALI YUBORILMADI: planshetda saqlandi, aloqa kelgach yuboriladi. Shoshilinch bo‘lsa, dispatcherga telefon qiling.`
+      );
     } catch (err) {
       setFeedback(
         err instanceof Error ? err.message : 'Avariya xabarini yuborishda xatolik.'
@@ -1230,6 +1172,7 @@ export function TabletView({
     [data.waterActions, selectedFarmer]
   );
 
+  const shownFix = photoDataUrl ? photoFix : gps;
   const selectedLive = selectedFarmer ? computeLiveMetrics(selectedFarmer) : null;
 
   return (
@@ -1241,9 +1184,11 @@ export function TabletView({
           <span className="text-slate-600">·</span>
           <span className="font-mono text-sky-400">#{profile?.tabletId}</span>
           <span className="text-slate-600">·</span>
-          <span className="inline-flex items-center gap-1 text-emerald-400">
+          <span className={`inline-flex items-center gap-1 ${gps && nowMs - gps.at < 60_000 ? 'text-emerald-400' : 'text-amber-400'}`}>
             <MapPin className="w-3.5 h-3.5" />
-            {gpsReady ? `GPS ±${gps.accuracy}m` : 'GPS kutilmoqda'}
+            {gps
+              ? `GPS ±${gps.accuracy}m${nowMs - gps.at < 60_000 ? '' : ` · ${Math.floor((nowMs - gps.at) / 60_000)} daq oldin`}`
+              : 'GPS kutilmoqda'}
           </span>
           <span className="text-slate-600">·</span>
           <span className="font-mono tabular-nums text-slate-300">
@@ -1264,13 +1209,13 @@ export function TabletView({
             type="button"
             onClick={() => setQueueOpen(true)}
             className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-              queue.length > 0
+              pendingItems.length > 0
                 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                 : 'bg-[#0B1120] border-[#1E293B] hover:border-sky-500/50 text-slate-200'
             }`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            Oflayn navbat{queue.length > 0 ? ` (${queue.length})` : ''}
+            Oflayn navbat{pendingItems.length > 0 ? ` (${pendingItems.length})` : ''}
           </button>
           <button
             type="button"
@@ -2097,12 +2042,17 @@ export function TabletView({
                           />
                           <button
                             type="button"
-                            onClick={captureWatermarkedPhoto}
+                            onClick={() => void captureWatermarkedPhoto()}
                             className="w-full h-13 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-semibold text-base inline-flex items-center justify-center gap-2"
                           >
                             <Camera className="w-5 h-5" />
                             Rasmga olish
                           </button>
+                        </div>
+                      ) : locating ? (
+                        <div className="h-24 rounded-2xl bg-[#0B1120] border-2 border-sky-400/60 text-sky-200 text-sm font-semibold flex flex-col items-center justify-center gap-1.5 px-4 text-center">
+                          <MapPin className="w-6 h-6 text-sky-400 animate-pulse" />
+                          Rasm olindi. Aniq joy GPS orqali aniqlanmoqda, shu yerda turing...
                         </div>
                       ) : (
                         <button
@@ -2117,10 +2067,12 @@ export function TabletView({
                       {cameraError && (
                         <p className="text-sm font-bold text-rose-400">{cameraError}</p>
                       )}
-                      {gpsReady &&
-                        distanceToField(gps.lat, gps.lng, selectedFarmer) > data.settings.geofenceMaxMeters && (
+                      {shownFix &&
+                        distanceToField(shownFix.lat, shownFix.lng, selectedFarmer) > data.settings.geofenceMaxMeters && (
                           <p className="text-sm text-amber-300">
-                            Siz daladan {formatM3(distanceToField(gps.lat, gps.lng, selectedFarmer))} m uzoqdasiz.
+                            {photoDataUrl ? 'Rasm daladan' : 'Siz daladan'}{' '}
+                            {formatM3(distanceToField(shownFix.lat, shownFix.lng, selectedFarmer))} m uzoqda
+                            {photoDataUrl ? ' olingan.' : 'siz.'}
                             Rasm olingan joy xaritada belgilanadi va dispetcher tekshiradi.
                           </p>
                         )}
@@ -2453,7 +2405,7 @@ export function TabletView({
                     <div className="p-3 pt-2 border-t border-slate-800">
                       <FieldContourMap
                         farmer={selectedFarmer}
-                        operatorGps={gpsReady ? gps : null}
+                        operatorGps={gps}
                         selectedPlotId={selectedPlotId === '__all__' ? '' : selectedPlotId}
                         onSelectPlot={handleSelectMapPlot}
                         heightClass="h-[300px] sm:h-[360px]"
@@ -2520,7 +2472,7 @@ export function TabletView({
           <PaxtachiFieldsMap
             farmers={filteredFarmers}
             onSelectFarmer={openFarmerDetail}
-            operatorGps={gpsReady ? gps : null}
+            operatorGps={gps}
             heightClass="h-[460px] sm:h-[540px]"
             isOnline={isOnline}
           />
@@ -2676,8 +2628,8 @@ export function TabletView({
               <div>
                 <h3 className="text-sm font-semibold text-slate-100">Oflayn navbat</h3>
                 <div className="text-xs text-slate-400">
-                  {queue.length > 0
-                    ? `${queue.length} ta amal yuborilishini kutmoqda`
+                  {pendingItems.length > 0
+                    ? `${pendingItems.length} ta amal yuborilishini kutmoqda`
                     : 'Barcha amallar yuborilgan'}
                 </div>
               </div>
@@ -2694,22 +2646,22 @@ export function TabletView({
               {/* Pending items */}
               <div className="space-y-2.5">
                 <div className="text-xs font-semibold text-amber-300">
-                  Yuborilmagan ({queue.length})
+                  Yuborilmagan ({pendingItems.length})
                 </div>
-                {queue.length === 0 ? (
+                {pendingItems.length === 0 ? (
                   <div className="p-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-xs text-slate-400">
                     Internet yo‘qligida saqlangan amallar shu yerda chiqadi.
                   </div>
                 ) : (
-                  queue.map((item) => (
+                  pendingItems.map((item) => (
                     <div
-                      key={item.localId}
+                      key={item.key}
                       className="flex items-center gap-3 p-3 rounded-xl bg-[#0B1120] border border-amber-500/30"
                     >
                       {item.photoDataUrl ? (
                         <img
                           src={item.photoDataUrl}
-                          alt={item.reason}
+                          alt={item.detail}
                           className="w-14 h-14 rounded-lg object-cover shrink-0 border border-[#1E293B]"
                         />
                       ) : (
@@ -2718,33 +2670,15 @@ export function TabletView({
                         </div>
                       )}
                       <div className="min-w-0 flex-1 text-xs space-y-0.5">
-                        <div className="font-semibold text-slate-100 truncate">
-                          {item.farmerName} ({item.contourNumber})
-                        </div>
-                        <div className="text-amber-300 font-medium">
-                          {item.actionType === 'open'
-                            ? `OCHISH${item.nextPlannedDurationDays ? ` · ${item.nextPlannedDurationDays} kun` : ''}`
-                            : item.actionType === 'pause'
-                              ? 'TO‘XTATISH'
-                              : 'YOPISH'}
-                        </div>
-                        <div className="text-slate-400 truncate">{item.reason}</div>
-                        <div className="text-[11px] font-mono text-slate-500">
-                          {item.capturedAtLabel}
-                        </div>
+                        <div className="font-semibold text-slate-100 truncate">{item.title}</div>
+                        <div className="text-amber-300 font-medium">{item.label}</div>
+                        <div className="text-slate-400 truncate">{item.detail}</div>
+                        {item.createdAt && (
+                          <div className="text-[11px] font-mono text-slate-500">
+                            {formatUzTimestamp(new Date(item.createdAt))}
+                          </div>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextQ = removeOfflineAction(item.localId);
-                          setQueue(nextQ);
-                          onQueueCountChange(nextQ.length);
-                        }}
-                        className="p-2 rounded-lg text-slate-500 hover:text-rose-400"
-                        title="O‘chirish"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
                     </div>
                   ))
                 )}
@@ -2768,8 +2702,10 @@ export function TabletView({
                           </div>
                           <div className="text-slate-500 truncate">{rec.reason}</div>
                         </div>
-                        <span className="text-emerald-400 font-medium shrink-0">
-                          Yuborildi
+                        <span
+                          className={`font-medium text-right ${rec.rejected ? 'text-rose-400' : 'text-emerald-400 shrink-0'}`}
+                        >
+                          {rec.rejected ? `Rad etildi: ${rec.rejected}` : 'Yuborildi'}
                         </span>
                       </div>
                     ))}
@@ -2784,8 +2720,8 @@ export function TabletView({
               </span>
               <button
                 type="button"
-                disabled={!isOnline || queue.length === 0 || syncing}
-                onClick={() => void syncOfflineQueue()}
+                disabled={!isOnline || pendingItems.length === 0 || syncing}
+                onClick={() => void sendPendingNow()}
                 className="h-9 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
@@ -2808,7 +2744,9 @@ export function TabletView({
                     Suv kelmadi / Avariya xabari
                   </h3>
                   <div className="text-xs text-slate-400">
-                    Markaziy dispatcherga darhol yuboriladi
+                    {isOnline
+                      ? 'Markaziy dispatcherga darhol yuboriladi'
+                      : 'Internet yo‘q: xabar aloqa kelgach yuboriladi'}
                   </div>
                 </div>
               </div>
@@ -2913,12 +2851,16 @@ export function TabletView({
                     />
                     <button
                       type="button"
-                      onClick={captureSosPhoto}
+                      onClick={() => void captureSosPhoto()}
                       className="w-full h-10 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs inline-flex items-center justify-center gap-2"
                     >
                       <Camera className="w-4 h-4" />
                       Rasmga olish
                     </button>
+                  </div>
+                ) : locating ? (
+                  <div className="h-20 rounded-lg bg-[#0B1120] border border-rose-500/40 text-rose-300 text-xs font-medium flex items-center justify-center px-4 text-center">
+                    Rasm olindi. Joy aniqlanmoqda, shu yerda turing...
                   </div>
                 ) : (
                   <button
@@ -2939,7 +2881,7 @@ export function TabletView({
             <div className="px-5 py-3.5 border-t border-[#1E293B] grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={sosSending}
+                disabled={sosSending || (locating && sosOpen)}
                 onClick={() => void submitSosReport()}
                 className="h-11 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5"
               >

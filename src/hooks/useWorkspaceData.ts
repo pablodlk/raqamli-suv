@@ -140,7 +140,7 @@ export function useWorkspaceData(): WorkspaceData {
           if (!remote) {
             remote = await seedServerWorkspace(loadLocalWorkspace());
           }
-          if (remote && active && !hasPendingOps()) {
+          if (remote && !(await hasPendingOps()) && active) {
             saveLocalWorkspace({ ...remote, schedules: remote.schedules ?? [] });
           }
         } catch {
@@ -156,7 +156,9 @@ export function useWorkspaceData(): WorkspaceData {
       const onOnline = () => void pullFromServer();
       window.addEventListener('online', onOnline);
       const retryTimer = window.setInterval(() => {
-        if (hasPendingOps()) void pullFromServer();
+        void hasPendingOps().then((pending) => {
+          if (pending && active) void pullFromServer();
+        });
       }, 15_000);
 
       return () => {

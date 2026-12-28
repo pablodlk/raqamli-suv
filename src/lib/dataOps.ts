@@ -32,6 +32,15 @@ export type PatchCollectionName =
   | 'schedules'
   | 'notifications';
 
+/**
+ * Firestore keeps offline writes in its own cache, but their promises settle only once
+ * the server answers. Waiting for that without internet would hang the screen.
+ */
+async function commit(write: Promise<void>): Promise<void> {
+  if (navigator.onLine) return write;
+  write.catch((err) => console.error('Firestore rejected an offline change:', err));
+}
+
 export async function saveDocRecord<T extends Record<string, unknown>>(
   isLocal: boolean,
   collectionName: SaveCollectionName,
@@ -39,6 +48,8 @@ export async function saveDocRecord<T extends Record<string, unknown>>(
   payload: T
 ): Promise<void> {
   if (isLocal) {
+    // Stored for sending first: if that fails, the change must not look saved
+    await enqueueServerOp('save', collectionName, id, payload);
     updateLocalWorkspace((prev) => {
       if (collectionName === 'settings') {
         return { ...prev, settings: payload as unknown as SystemSettings };
@@ -107,12 +118,11 @@ export async function saveDocRecord<T extends Record<string, unknown>>(
       }
       return prev;
     });
-    enqueueServerOp('save', collectionName, id, payload);
     return;
   }
 
   try {
-    await setDoc(doc(db, collectionName, id), payload);
+    await commit(setDoc(doc(db, collectionName, id), payload));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `${collectionName}/${id}`);
   }
@@ -125,6 +135,7 @@ export async function patchDocRecord(
   patch: Record<string, unknown>
 ): Promise<void> {
   if (isLocal) {
+    await enqueueServerOp('patch', collectionName, id, patch);
     updateLocalWorkspace((prev) => {
       if (collectionName === 'farmers') {
         return {
@@ -166,12 +177,11 @@ export async function patchDocRecord(
       }
       return prev;
     });
-    enqueueServerOp('patch', collectionName, id, patch);
     return;
   }
 
   try {
-    await updateDoc(doc(db, collectionName, id), patch);
+    await commit(updateDoc(doc(db, collectionName, id), patch));
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `${collectionName}/${id}`);
   }
@@ -183,18 +193,18 @@ export async function deleteDocRecord(
   id: string
 ): Promise<void> {
   if (isLocal) {
+    await enqueueServerOp('delete', collectionName, id);
     updateLocalWorkspace((prev) => {
       if (collectionName === 'farmers') {
         return { ...prev, farmers: prev.farmers.filter((f) => f.id !== id) };
       }
       return { ...prev, schedules: (prev.schedules ?? []).filter((s) => s.id !== id) };
     });
-    enqueueServerOp('delete', collectionName, id);
     return;
   }
 
   try {
-    await deleteDoc(doc(db, collectionName, id));
+    await commit(deleteDoc(doc(db, collectionName, id)));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `${collectionName}/${id}`);
   }

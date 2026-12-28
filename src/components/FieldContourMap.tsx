@@ -364,7 +364,7 @@ export function FieldContourMap({
 
   const leafletShapes = useMemo<MapShape[]>(
     () => [
-      { id: 'outer', points: outerPolygon, stroke: '#0F172A', weight: 3 },
+      { id: 'outer', points: outerPolygon, stroke: '#F8FAFC', weight: 4 },
       ...subPlots.map((sub) => ({
         id: sub.plot.id,
         points: sub.points,
@@ -420,7 +420,7 @@ export function FieldContourMap({
 
         {canRenderMap && (
           <div className="flex items-center gap-2">
-            <div className={`${MAPS_API_KEY ? 'inline-flex' : 'hidden'} rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1`}>
+            <div className="inline-flex rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1">
               <button
                 type="button"
                 onClick={() => setMapType('hybrid')}
@@ -544,6 +544,7 @@ export function FieldContourMap({
           </APIProvider>
           ) : (
             <LeafletMap
+              satellite={mapType === 'hybrid'}
               shapes={leafletShapes}
               labels={leafletLabels}
               gps={operatorGps}
@@ -888,7 +889,7 @@ export function PaxtachiFieldsMap({
           {
             id: f.id,
             points: outer,
-            stroke: selectedFarmerId === f.id ? '#0F172A' : STATUS_STROKE[f.status],
+            stroke: selectedFarmerId === f.id ? '#FFFFFF' : STATUS_STROKE[f.status],
             weight: selectedFarmerId === f.id ? 5 : 3,
             onClick,
           },
@@ -955,7 +956,7 @@ export function PaxtachiFieldsMap({
             >
               Konturlar ({availableContours.length})
             </button>
-            <div className={`${MAPS_API_KEY ? 'inline-flex' : 'hidden'} rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1`}>
+            <div className="inline-flex rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1">
               <button
                 type="button"
                 onClick={() => setMapType('hybrid')}
@@ -1124,6 +1125,7 @@ export function PaxtachiFieldsMap({
           </APIProvider>
           ) : (
             <LeafletMap
+              satellite={mapType === 'hybrid'}
               shapes={leafletShapes}
               labels={leafletLabels}
               gps={operatorGps}

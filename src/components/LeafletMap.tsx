@@ -33,7 +33,10 @@ interface LeafletMapProps {
   /** Area to show; the view moves only when `fitKey` changes. */
   fitPoints: LatLngPoint[];
   fitKey: string;
+  satellite: boolean;
 }
+
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services';
 
 const toLatLng = (p: LatLngPoint): [number, number] => [p.lat, p.lng];
 
@@ -53,8 +56,8 @@ function labelElement(label: MapLabel): HTMLElement {
   return box;
 }
 
-/** OpenStreetMap view that needs no API key; used when no Google Maps key is configured. */
-export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey }: LeafletMapProps) {
+/** Satellite (Esri) or street (OpenStreetMap) view that needs no API key; used when no Google Maps key is configured. */
+export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey, satellite }: LeafletMapProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [map, setMap] = useState<L.Map | null>(null);
   const [zoom, setZoom] = useState(11);
@@ -70,10 +73,6 @@ export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey }: LeafletMa
       ],
     }).setView([40.0537, 65.6376], 11);
     created.attributionControl.setPrefix(false);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-    }).addTo(created);
     L.polygon(PAXTACHI_BOUNDARY_CCW.map(toLatLng), {
       color: '#0284C7',
       weight: 3,
@@ -90,6 +89,33 @@ export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey }: LeafletMa
       setMap(null);
     };
   }, []);
+
+  useEffect(() => {
+    if (!map) return;
+    const layers = satellite
+      ? [
+          // Paxtachi has no imagery beyond level 17; closer views enlarge that level
+          L.tileLayer(`${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`, {
+            maxZoom: 19,
+            maxNativeZoom: 17,
+            attribution: 'Tiles &copy; Esri, Maxar, Earthstar Geographics',
+          }),
+          L.tileLayer(`${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, {
+            maxZoom: 19,
+            maxNativeZoom: 17,
+          }),
+        ]
+      : [
+          L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+          }),
+        ];
+    for (const layer of layers) layer.addTo(map);
+    return () => {
+      for (const layer of layers) layer.remove();
+    };
+  }, [map, satellite]);
 
   useEffect(() => {
     if (!map) return;

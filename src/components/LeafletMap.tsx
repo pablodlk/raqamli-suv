@@ -1,0 +1,155 @@
+import { useEffect, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { PAXTACHI_BOUNDARY_CCW, PAXTACHI_CAMERA_RESTRICTION } from '../lib/paxtachiBoundary';
+import type { LatLngPoint } from '../types';
+
+export interface MapShape {
+  id: string;
+  points: LatLngPoint[];
+  stroke: string;
+  weight: number;
+  fill?: string;
+  fillOpacity?: number;
+  onClick?: () => void;
+}
+
+export interface MapLabel {
+  id: string;
+  at: LatLngPoint;
+  lines: string[];
+  color: string;
+  selected?: boolean;
+  /** Hidden below this zoom level. */
+  minZoom?: number;
+  onClick?: () => void;
+}
+
+interface LeafletMapProps {
+  /** Drawn in order: later shapes lie on top. */
+  shapes: MapShape[];
+  labels: MapLabel[];
+  gps?: { lat: number; lng: number } | null;
+  /** Area to show; the view moves only when `fitKey` changes. */
+  fitPoints: LatLngPoint[];
+  fitKey: string;
+}
+
+const toLatLng = (p: LatLngPoint): [number, number] => [p.lat, p.lng];
+
+function labelElement(label: MapLabel): HTMLElement {
+  const box = document.createElement('div');
+  box.className = `absolute -translate-x-1/2 -translate-y-1/2 px-2 py-1 rounded-md border shadow-lg whitespace-nowrap text-[11px] leading-tight text-white bg-slate-950/90 ${
+    label.selected ? 'border-white' : 'border-slate-600'
+  }`;
+  label.lines.forEach((text, idx) => {
+    const line = document.createElement('div');
+    line.className = idx === 0 ? 'font-bold' : 'text-slate-200';
+    if (idx === 0) line.style.borderLeft = `4px solid ${label.color}`;
+    if (idx === 0) line.style.paddingLeft = '5px';
+    line.textContent = text; // names are user input, never HTML
+    box.append(line);
+  });
+  return box;
+}
+
+/** OpenStreetMap view that needs no API key; used when no Google Maps key is configured. */
+export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey }: LeafletMapProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [map, setMap] = useState<L.Map | null>(null);
+  const [zoom, setZoom] = useState(11);
+
+  useEffect(() => {
+    if (!hostRef.current) return;
+    const r = PAXTACHI_CAMERA_RESTRICTION;
+    const created = L.map(hostRef.current, {
+      minZoom: 9,
+      maxBounds: [
+        [r.south, r.west],
+        [r.north, r.east],
+      ],
+    }).setView([40.0537, 65.6376], 11);
+    created.attributionControl.setPrefix(false);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(created);
+    L.polygon(PAXTACHI_BOUNDARY_CCW.map(toLatLng), {
+      color: '#0284C7',
+      weight: 3,
+      fill: false,
+      interactive: false,
+    }).addTo(created);
+    created.on('zoomend', () => setZoom(created.getZoom()));
+    const observer = new ResizeObserver(() => created.invalidateSize());
+    observer.observe(hostRef.current);
+    setMap(created);
+    return () => {
+      observer.disconnect();
+      created.remove();
+      setMap(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!map) return;
+    const group = L.layerGroup().addTo(map);
+    for (const s of shapes) {
+      const polygon = L.polygon(s.points.map(toLatLng), {
+        color: s.stroke,
+        weight: s.weight,
+        fill: Boolean(s.fill),
+        fillColor: s.fill,
+        fillOpacity: s.fillOpacity,
+        interactive: Boolean(s.onClick),
+      }).addTo(group);
+      if (s.onClick) polygon.on('click', s.onClick);
+    }
+    return () => {
+      group.remove();
+    };
+  }, [map, shapes]);
+
+  useEffect(() => {
+    if (!map) return;
+    const group = L.layerGroup().addTo(map);
+    for (const l of labels) {
+      if (!l.selected && zoom < (l.minZoom ?? 0)) continue;
+      const marker = L.marker(toLatLng(l.at), {
+        icon: L.divIcon({ className: '', html: labelElement(l), iconSize: [0, 0] }),
+        zIndexOffset: l.selected ? 1000 : 0,
+      }).addTo(group);
+      if (l.onClick) marker.on('click', l.onClick);
+    }
+    return () => {
+      group.remove();
+    };
+  }, [labels, map, zoom]);
+
+  const gpsLat = gps?.lat;
+  const gpsLng = gps?.lng;
+  useEffect(() => {
+    if (!map || gpsLat === undefined || gpsLng === undefined) return;
+    const dot = L.circleMarker([gpsLat, gpsLng], {
+      radius: 8,
+      color: '#FFFFFF',
+      weight: 3,
+      fillColor: '#0EA5E9',
+      fillOpacity: 1,
+      interactive: false,
+    }).addTo(map);
+    return () => {
+      dot.remove();
+    };
+  }, [gpsLat, gpsLng, map]);
+
+  useEffect(() => {
+    if (map && fitPoints.length > 0) {
+      map.fitBounds(L.latLngBounds(fitPoints.map(toLatLng)), { padding: [24, 24], animate: false });
+    }
+    // Refit only on request, not on every data sync
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitKey, map]);
+
+  return <div ref={hostRef} className="absolute inset-0 z-0" />;
+}

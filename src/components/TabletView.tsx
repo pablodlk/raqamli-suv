@@ -2449,7 +2449,7 @@ export function TabletView({
                     <div className="p-3 pt-2 border-t border-slate-800">
                       <FieldContourMap
                         farmer={selectedFarmer}
-                        operatorGps={gps}
+                        operatorGps={gpsReady ? gps : null}
                         selectedPlotId={selectedPlotId === '__all__' ? '' : selectedPlotId}
                         onSelectPlot={handleSelectMapPlot}
                         heightClass="h-[300px] sm:h-[360px]"
@@ -2516,7 +2516,7 @@ export function TabletView({
           <PaxtachiFieldsMap
             farmers={filteredFarmers}
             onSelectFarmer={openFarmerDetail}
-            operatorGps={gps}
+            operatorGps={gpsReady ? gps : null}
             heightClass="h-[460px] sm:h-[540px]"
             isOnline={isOnline}
           />

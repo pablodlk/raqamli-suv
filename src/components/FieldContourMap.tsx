@@ -30,6 +30,7 @@ import {
 } from '../lib/paxtachiBoundary';
 import { haversineDistanceMeters } from '../lib/geo';
 import type { Farmer, LatLngPoint } from '../types';
+import { LeafletMap, type MapLabel, type MapShape } from './LeafletMap';
 
 interface FieldContourMapProps {
   farmer: Farmer;
@@ -40,6 +41,11 @@ interface FieldContourMapProps {
   isOnline?: boolean;
   compact?: boolean;
 }
+
+const DISTRICT_CORNERS: LatLngPoint[] = [
+  { lat: PAXTACHI_BOUNDS.south, lng: PAXTACHI_BOUNDS.west },
+  { lat: PAXTACHI_BOUNDS.north, lng: PAXTACHI_BOUNDS.east },
+];
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() ?? '';
 
@@ -354,7 +360,35 @@ export function FieldContourMap({
     [selectedPlotId, subPlots]
   );
 
-  const canRenderGoogleMap = Boolean(MAPS_API_KEY) && isOnline;
+  const canRenderMap = isOnline;
+
+  const leafletShapes = useMemo<MapShape[]>(
+    () => [
+      { id: 'outer', points: outerPolygon, stroke: '#0F172A', weight: 3 },
+      ...subPlots.map((sub) => ({
+        id: sub.plot.id,
+        points: sub.points,
+        stroke: selectedPlotId === sub.plot.id ? '#FFFFFF' : sub.color,
+        weight: selectedPlotId === sub.plot.id ? 4 : 2,
+        fill: sub.color,
+        fillOpacity: selectedPlotId === sub.plot.id ? 0.6 : 0.4,
+        onClick: () => onSelectPlotRef.current?.(sub.plot.id),
+      })),
+    ],
+    [outerPolygon, selectedPlotId, subPlots]
+  );
+  const leafletLabels = useMemo<MapLabel[]>(
+    () =>
+      subPlots.map((sub) => ({
+        id: sub.plot.id,
+        at: sub.center,
+        lines: [shortCropLabel(sub.plot.cropType), `${sub.plot.areaHa} ga`],
+        color: sub.color,
+        selected: selectedPlotId === sub.plot.id,
+        onClick: () => onSelectPlotRef.current?.(sub.plot.id),
+      })),
+    [selectedPlotId, subPlots]
+  );
 
   return (
     <div className="space-y-2.5">
@@ -384,9 +418,9 @@ export function FieldContourMap({
           )}
         </div>
 
-        {canRenderGoogleMap && (
+        {canRenderMap && (
           <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1">
+            <div className={`${MAPS_API_KEY ? 'inline-flex' : 'hidden'} rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1`}>
               <button
                 type="button"
                 onClick={() => setMapType('hybrid')}
@@ -423,8 +457,9 @@ export function FieldContourMap({
       </div>
 
       {/* Interactive map canvas (explicit height required by CF2) */}
-      {canRenderGoogleMap ? (
+      {canRenderMap ? (
         <div className={`relative w-full ${heightClass} rounded-xl overflow-hidden border border-[#1E293B] bg-[#0B1120]`}>
+          {MAPS_API_KEY ? (
           <APIProvider apiKey={MAPS_API_KEY} libraries={['marker']} language="uz" region="UZ">
             <GoogleMap
               mapId="DEMO_MAP_ID"
@@ -507,8 +542,17 @@ export function FieldContourMap({
               )}
             </GoogleMap>
           </APIProvider>
+          ) : (
+            <LeafletMap
+              shapes={leafletShapes}
+              labels={leafletLabels}
+              gps={operatorGps}
+              fitPoints={outerPolygon}
+              fitKey={`${farmerKey}:${fitTrigger}`}
+            />
+          )}
 
-          <div className="pointer-events-none absolute left-3 top-3 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-500/80 text-sm text-slate-100 flex items-center gap-2 shadow-lg">
+          <div className="pointer-events-none absolute right-3 top-3 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-500/80 text-sm text-slate-100 flex items-center gap-2 shadow-lg">
             <span className="font-bold text-white">{farmer.contourNumber}</span>
             <span className="font-mono tabular-nums text-sky-300 font-bold">
               {farmer.areaHa} ga
@@ -535,7 +579,7 @@ export function FieldContourMap({
           selectedPlotId={selectedPlotId}
           onSelectPlot={onSelectPlot}
           heightClass={heightClass}
-          reasonLabel={!isOnline ? 'Oflayn rejim — internet yo‘q' : 'Xarita kaliti topilmadi'}
+          reasonLabel="Oflayn rejim — internet yo‘q"
         />
       )}
 
@@ -811,7 +855,72 @@ export function PaxtachiFieldsMap({
     [availableContours]
   );
 
-  const canRenderGoogleMap = Boolean(MAPS_API_KEY) && isOnline;
+  const canRenderMap = isOnline;
+
+  const leafletShapes = useMemo<MapShape[]>(() => {
+    const free = showAllContours ? availableContours : [];
+    return [
+      ...free.map((c) => ({
+        id: c.id,
+        points: c.points,
+        stroke: selectedBg?.id === c.id ? '#059669' : '#0284C7',
+        weight: selectedBg?.id === c.id ? 4 : 1.5,
+        fill: selectedBg?.id === c.id ? '#10B981' : '#0EA5E9',
+        fillOpacity: selectedBg?.id === c.id ? 0.4 : 0.15,
+        onClick: () => onSelectBgRef.current(c),
+      })),
+      ...farmers.flatMap((f) => {
+        const outer =
+          f.polygonPoints && f.polygonPoints.length >= 3
+            ? f.polygonPoints
+            : buildDefaultFieldPolygon(f.lat, f.lng, f.areaHa, f.id);
+        const onClick = () => onSelectFarmerRef.current?.(f.id);
+        return [
+          ...splitPolygonByPlots(outer, normalizeFarmerPlots(f)).map((sub) => ({
+            id: `${f.id}:${sub.plot.id}`,
+            points: sub.points,
+            stroke: sub.color,
+            weight: 1,
+            fill: sub.color,
+            fillOpacity: selectedFarmerId === f.id ? 0.65 : 0.45,
+            onClick,
+          })),
+          {
+            id: f.id,
+            points: outer,
+            stroke: selectedFarmerId === f.id ? '#0F172A' : STATUS_STROKE[f.status],
+            weight: selectedFarmerId === f.id ? 5 : 3,
+            onClick,
+          },
+        ];
+      }),
+    ];
+  }, [availableContours, farmers, selectedBg?.id, selectedFarmerId, showAllContours]);
+  const leafletLabels = useMemo<MapLabel[]>(
+    () => [
+      ...(showAllContours ? availableContours : []).map((c) => ({
+        id: c.id,
+        at: c.center,
+        lines: [`${c.code} · ${c.ha} ga`],
+        color: '#38BDF8',
+        selected: selectedBg?.id === c.id,
+        minZoom: 14,
+        onClick: () => onSelectBgRef.current(c),
+      })),
+      ...farmers.map((f) => ({
+        id: f.id,
+        at: { lat: f.lat, lng: f.lng },
+        lines: [`${f.contourNumber} · ${f.areaHa} ga`, f.name],
+        color: STATUS_STROKE[f.status],
+        selected: selectedFarmerId === f.id,
+        onClick: () => {
+          setSelectedBg(null);
+          onSelectFarmerRef.current?.(f.id);
+        },
+      })),
+    ],
+    [availableContours, farmers, selectedBg?.id, selectedFarmerId, showAllContours]
+  );
 
   return (
     <div className="space-y-2.5">
@@ -829,7 +938,7 @@ export function PaxtachiFieldsMap({
           </span>
         </div>
 
-        {canRenderGoogleMap && (
+        {canRenderMap && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -846,7 +955,7 @@ export function PaxtachiFieldsMap({
             >
               Konturlar ({availableContours.length})
             </button>
-            <div className="inline-flex rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1">
+            <div className={`${MAPS_API_KEY ? 'inline-flex' : 'hidden'} rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1`}>
               <button
                 type="button"
                 onClick={() => setMapType('hybrid')}
@@ -885,8 +994,9 @@ export function PaxtachiFieldsMap({
         )}
       </div>
 
-      {canRenderGoogleMap ? (
+      {canRenderMap ? (
         <div className={`relative w-full ${heightClass} rounded-xl overflow-hidden border border-[#1E293B] bg-[#0B1120]`}>
+          {MAPS_API_KEY ? (
           <APIProvider apiKey={MAPS_API_KEY} libraries={['marker']} language="uz" region="UZ">
             <GoogleMap
               mapId="DEMO_MAP_ID"
@@ -1012,6 +1122,15 @@ export function PaxtachiFieldsMap({
               )}
             </GoogleMap>
           </APIProvider>
+          ) : (
+            <LeafletMap
+              shapes={leafletShapes}
+              labels={leafletLabels}
+              gps={operatorGps}
+              fitPoints={DISTRICT_CORNERS}
+              fitKey={String(fitTrigger)}
+            />
+          )}
 
           {selectedBg && (
             <div className="absolute left-3 right-3 sm:right-auto bottom-3 px-4 py-2.5 rounded-xl bg-slate-950/95 border-2 border-emerald-400/80 text-xs text-slate-100 flex flex-wrap items-center justify-between gap-3 shadow-2xl">
@@ -1054,9 +1173,7 @@ export function PaxtachiFieldsMap({
         <div className={`w-full ${heightClass} rounded-xl bg-[#0B1120] border border-[#1E293B] flex flex-col items-center justify-center gap-2 p-4 text-center`}>
           <WifiOff className="w-5 h-5 text-amber-300" />
           <div className="text-xs text-slate-300 font-medium">
-            {!isOnline
-              ? 'Oflayn rejim — internet tiklangach Paxtachi xaritasi ochiladi'
-              : 'Xarita kaliti topilmadi'}
+            Oflayn rejim — internet tiklangach Paxtachi xaritasi ochiladi
           </div>
           <div className="text-[11px] font-mono text-slate-500">
             Paxtachi tumani · 40.0537° N, 65.6376° E

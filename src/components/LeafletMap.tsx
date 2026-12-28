@@ -9,6 +9,8 @@ export interface MapShape {
   points: LatLngPoint[];
   stroke: string;
   weight: number;
+  /** An open dashed line instead of a closed area. */
+  dashedLine?: boolean;
   fill?: string;
   fillOpacity?: number;
   onClick?: () => void;
@@ -20,6 +22,8 @@ export interface MapLabel {
   lines: string[];
   color: string;
   selected?: boolean;
+  /** Drawn as a round camera pin with the first line as its tooltip. */
+  camera?: boolean;
   /** Hidden below this zoom level. */
   minZoom?: number;
   onClick?: () => void;
@@ -42,6 +46,13 @@ const toLatLng = (p: LatLngPoint): [number, number] => [p.lat, p.lng];
 
 function labelElement(label: MapLabel): HTMLElement {
   const box = document.createElement('div');
+  if (label.camera) {
+    box.className = 'absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-base shadow-lg';
+    box.style.cssText = `background:${label.color};border:2px solid #fff`;
+    box.textContent = '📷';
+    box.title = label.lines[0];
+    return box;
+  }
   box.className = `absolute -translate-x-1/2 -translate-y-1/2 px-2 py-1 rounded-md border shadow-lg whitespace-nowrap text-[11px] leading-tight`;
   // Inline colours: the day theme recolours the usual text classes, but the map stays dark
   box.style.cssText = `color:#fff;background:rgba(2,6,23,.88);border-color:${label.selected ? '#fff' : '#475569'}`;
@@ -64,14 +75,7 @@ export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey, satellite }
 
   useEffect(() => {
     if (!hostRef.current) return;
-    const r = PAXTACHI_CAMERA_RESTRICTION;
-    const created = L.map(hostRef.current, {
-      minZoom: 9,
-      maxBounds: [
-        [r.south, r.west],
-        [r.north, r.east],
-      ],
-    }).setView([40.0537, 65.6376], 11);
+    const created = L.map(hostRef.current).setView([40.0537, 65.6376], 11);
     created.attributionControl.setPrefix(false);
     L.polygon(PAXTACHI_BOUNDARY_CCW.map(toLatLng), {
       color: '#0284C7',
@@ -121,6 +125,15 @@ export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey, satellite }
     if (!map) return;
     const group = L.layerGroup().addTo(map);
     for (const s of shapes) {
+      if (s.dashedLine) {
+        L.polyline(s.points.map(toLatLng), {
+          color: s.stroke,
+          weight: s.weight,
+          dashArray: '6 6',
+          interactive: false,
+        }).addTo(group);
+        continue;
+      }
       const polygon = L.polygon(s.points.map(toLatLng), {
         color: s.stroke,
         weight: s.weight,
@@ -143,7 +156,7 @@ export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey, satellite }
       if (!l.selected && zoom < (l.minZoom ?? 0)) continue;
       const marker = L.marker(toLatLng(l.at), {
         icon: L.divIcon({ className: '', html: labelElement(l), iconSize: [0, 0] }),
-        zIndexOffset: l.selected ? 1000 : 0,
+        zIndexOffset: l.camera ? 2000 : l.selected ? 1000 : 0,
       }).addTo(group);
       if (l.onClick) marker.on('click', l.onClick);
     }
@@ -171,7 +184,14 @@ export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey, satellite }
 
   useEffect(() => {
     if (map && fitPoints.length > 0) {
-      map.fitBounds(L.latLngBounds(fitPoints.map(toLatLng)), { padding: [48, 40], animate: false });
+      const area = L.latLngBounds(fitPoints.map(toLatLng));
+      const r = PAXTACHI_CAMERA_RESTRICTION;
+      const district = L.latLngBounds([r.south, r.west], [r.north, r.east]);
+      // A photo taken outside the district must still be visible
+      const inside = district.contains(area);
+      map.setMaxBounds(inside ? district : L.latLngBounds([-85, -180], [85, 180]));
+      map.setMinZoom(inside ? 9 : 2);
+      map.fitBounds(area, { padding: [48, 40], animate: false });
     }
     // Refit only on request, not on every data sync
     // eslint-disable-next-line react-hooks/exhaustive-deps

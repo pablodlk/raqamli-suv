@@ -31,10 +31,12 @@ import type { DashboardSection, Farmer, PhotoProof } from '../types';
 import { formatDuration, formatM3, formatUzTimestamp, localDateIso } from '../lib/geo';
 import { getCropColor, normalizeFarmerPlots, shortCropLabel } from '../lib/crops';
 import { isNotIrrigated, summarizeIrrigation } from '../lib/irrigation';
+import { latestPhotoPoints } from '../lib/photoPoints';
 import { seedInitialWorkspaceData } from '../lib/seedService';
 import { useAuth } from './AuthProvider';
 import { FieldContourMap, PaxtachiFieldsMap } from './FieldContourMap';
 import { FarmerPassportModal } from './FarmerPassportModal';
+import { PhotoPlace } from './PhotoPlace';
 import { UsageCompareCard } from './UsageCompareCard';
 
 interface DashboardOverviewProps {
@@ -53,6 +55,8 @@ const STATUS_LABEL: Record<Farmer['status'], { label: string; textCls: string }>
   closed: { label: 'Yopilgan', textCls: 'text-slate-400' },
   over_limit: { label: 'Limitdan oshdi', textCls: 'text-rose-400' },
 };
+
+const proofFarmerId = (proofs: PhotoProof[], id: string) => proofs.find((p) => p.id === id)?.farmerId;
 
 const ACTION_LOOK = {
   open: { label: 'Ochildi', cls: 'bg-emerald-500/15 text-emerald-400' },
@@ -195,6 +199,15 @@ export function DashboardOverview({
       );
     });
   }, [data.farmers, globalSearch, mapFilter]);
+
+  const photoPoints = useMemo(
+    () => latestPhotoPoints(data.photoProofs, mapFarmers, data.settings),
+    [data.photoProofs, data.settings, mapFarmers]
+  );
+  const drawerPhotoPoints = useMemo(
+    () => photoPoints.filter((p) => proofFarmerId(data.photoProofs, p.id) === drawerFarmerId),
+    [data.photoProofs, drawerFarmerId, photoPoints]
+  );
 
   const statusCounts = useMemo(
     () => ({
@@ -481,6 +494,8 @@ export function DashboardOverview({
             farmers={mapFarmers}
             selectedFarmerId={drawerFarmerId}
             onSelectFarmer={openFarmerDrawer}
+            photoPoints={photoPoints}
+            onSelectPhoto={(id) => setSelectedProof(proofById.get(id) ?? null)}
             onAssignContour={
               onNavigateSection ? () => onNavigateSection('farmers') : undefined
             }
@@ -902,6 +917,7 @@ export function DashboardOverview({
                     <div className="p-3 pt-2 border-t border-slate-800">
                       <FieldContourMap
                         farmer={drawerFarmer}
+                        photoPoints={drawerPhotoPoints}
                         heightClass="h-[250px]"
                         isOnline={isOnline}
                         compact
@@ -983,7 +999,7 @@ export function DashboardOverview({
       {/* Photo Proof Viewer */}
       {selectedProof && (
         <div className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4">
-          <div className="max-w-lg w-full bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
+          <div className="max-w-lg w-full max-h-full overflow-y-auto bg-[#111827] border border-[#1E293B] rounded-xl">
             <div className="px-4 py-3 border-b border-[#1E293B] flex items-center justify-between">
               <div className="text-sm font-semibold text-slate-100">{selectedProof.farmerName}</div>
               <button
@@ -1006,6 +1022,11 @@ export function DashboardOverview({
                 {selectedProof.lng.toFixed(4)} E
               </div>
             </div>
+            <PhotoPlace
+              proof={selectedProof}
+              farmer={data.farmers.find((f) => f.id === selectedProof.farmerId)}
+              settings={data.settings}
+            />
           </div>
         </div>
       )}

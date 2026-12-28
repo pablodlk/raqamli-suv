@@ -129,7 +129,7 @@ export function SettingsView({ data }: SettingsViewProps) {
           <div className="text-sm font-semibold text-slate-100">Dala nazorati</div>
           <div className="space-y-3 text-sm">
             <label className="block space-y-1">
-              <span className="text-xs text-slate-400">Geofence radiusi (metr)</span>
+              <span className="text-xs text-slate-400">Dala yoki suv ochish joyidan ruxsat etilgan masofa (metr)</span>
               <input
                 type="number"
                 disabled={!isAdmin}
@@ -149,7 +149,7 @@ export function SettingsView({ data }: SettingsViewProps) {
             onChange={(v) => setForm({ ...form, blockGallery: v })}
           />
           <Toggle
-            label="Majburiy GPS (daladan uzoqda amalni bloklash)"
+            label="Majburiy GPS (joylashuvsiz amalni bloklash)"
             checked={form.requireGpsStamp}
             onChange={(v) => setForm({ ...form, requireGpsStamp: v })}
           />

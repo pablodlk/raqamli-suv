@@ -30,9 +30,13 @@ import {
 } from '../lib/paxtachiBoundary';
 import { haversineDistanceMeters } from '../lib/geo';
 import type { Farmer, LatLngPoint } from '../types';
+import type { PhotoPoint } from '../lib/photoPoints';
 import { LeafletMap, type MapLabel, type MapShape } from './LeafletMap';
 
+const NO_PHOTOS: PhotoPoint[] = [];
+
 interface FieldContourMapProps {
+  photoPoints?: PhotoPoint[];
   farmer: Farmer;
   operatorGps?: { lat: number; lng: number; accuracy?: number } | null;
   selectedPlotId?: string;
@@ -318,6 +322,7 @@ export function FieldContourMap({
   heightClass = 'h-[300px] sm:h-[340px]',
   isOnline = true,
   compact = false,
+  photoPoints = NO_PHOTOS,
 }: FieldContourMapProps) {
   const [mapType, setMapType] = useState<'hybrid' | 'roadmap'>('hybrid');
   const [fitTrigger, setFitTrigger] = useState(0);
@@ -374,12 +379,13 @@ export function FieldContourMap({
         fillOpacity: selectedPlotId === sub.plot.id ? 0.6 : 0.4,
         onClick: () => onSelectPlotRef.current?.(sub.plot.id),
       })),
+      ...photoPoints.map((p) => ({ id: `line_${p.id}`, points: [p, p.field], stroke: '#FFFFFF', weight: 2, dashedLine: true })),
     ],
-    [outerPolygon, selectedPlotId, subPlots]
+    [outerPolygon, photoPoints, selectedPlotId, subPlots]
   );
   const leafletLabels = useMemo<MapLabel[]>(
-    () =>
-      subPlots.map((sub) => ({
+    () => [
+      ...subPlots.map((sub) => ({
         id: sub.plot.id,
         at: sub.center,
         lines: [shortCropLabel(sub.plot.cropType), `${sub.plot.areaHa} ga`],
@@ -387,7 +393,25 @@ export function FieldContourMap({
         selected: selectedPlotId === sub.plot.id,
         onClick: () => onSelectPlotRef.current?.(sub.plot.id),
       })),
-    [selectedPlotId, subPlots]
+      ...(farmer.gateLat !== undefined && farmer.gateLng !== undefined
+        ? [
+            {
+              id: 'gate',
+              at: { lat: farmer.gateLat, lng: farmer.gateLng },
+              lines: ['Suv ochish joyi'],
+              color: '#10B981',
+            },
+          ]
+        : []),
+      ...photoPoints.map((p) => ({
+        id: p.id,
+        at: p,
+        lines: [p.title],
+        color: p.known ? '#10B981' : '#EF4444',
+        camera: true,
+      })),
+    ],
+    [farmer.gateLat, farmer.gateLng, photoPoints, selectedPlotId, subPlots]
   );
 
   return (
@@ -528,6 +552,22 @@ export function FieldContourMap({
               })}
 
               {/* Operator live GPS pin */}
+              {photoPoints.map((p) => (
+                <AdvancedMarker
+                  key={`photo_${p.id}`}
+                  position={p}
+                  title={p.title}
+                  zIndex={50}
+                >
+                  <div
+                    className="w-8 h-8 rounded-full border-2 border-white flex items-center justify-center"
+                    style={{ backgroundColor: p.known ? '#10B981' : '#EF4444' }}
+                  >
+                    📷
+                  </div>
+                </AdvancedMarker>
+              ))}
+
               {operatorGps && (
                 <AdvancedMarker
                   position={{ lat: operatorGps.lat, lng: operatorGps.lng }}
@@ -548,8 +588,8 @@ export function FieldContourMap({
               shapes={leafletShapes}
               labels={leafletLabels}
               gps={operatorGps}
-              fitPoints={outerPolygon}
-              fitKey={`${farmerKey}:${fitTrigger}`}
+              fitPoints={[...outerPolygon, ...photoPoints]}
+              fitKey={`${farmerKey}:${fitTrigger}:${photoPoints.map((p) => p.id).join()}`}
             />
           )}
 
@@ -783,6 +823,8 @@ function DistrictOverlays({
 }
 
 export interface PaxtachiFieldsMapProps {
+  photoPoints?: PhotoPoint[];
+  onSelectPhoto?: (photoId: string) => void;
   farmers: Farmer[];
   selectedFarmerId?: string;
   onSelectFarmer?: (farmerId: string) => void;
@@ -802,6 +844,8 @@ export function PaxtachiFieldsMap({
   heightClass = 'h-[320px] sm:h-[360px]',
   isOnline = true,
   title = 'Samarqand viloyati, Paxtachi tumani',
+  photoPoints = NO_PHOTOS,
+  onSelectPhoto,
 }: PaxtachiFieldsMapProps) {
   const [mapType, setMapType] = useState<'hybrid' | 'roadmap'>('hybrid');
   const [showAllContours, setShowAllContours] = useState(true);
@@ -810,6 +854,8 @@ export function PaxtachiFieldsMap({
   const [fitTrigger, setFitTrigger] = useState(0);
   const onSelectFarmerRef = useRef(onSelectFarmer);
   onSelectFarmerRef.current = onSelectFarmer;
+  const onSelectPhotoRef = useRef(onSelectPhoto);
+  onSelectPhotoRef.current = onSelectPhoto;
   const onSelectBgRef = useRef((contour: PaxtachiFarmlandContour) => {
     setSelectedBg(contour);
   });
@@ -895,8 +941,9 @@ export function PaxtachiFieldsMap({
           },
         ];
       }),
+      ...photoPoints.map((p) => ({ id: `line_${p.id}`, points: [p, p.field], stroke: '#FFFFFF', weight: 2, dashedLine: true })),
     ];
-  }, [availableContours, farmers, selectedBg?.id, selectedFarmerId, showAllContours]);
+  }, [availableContours, farmers, photoPoints, selectedBg?.id, selectedFarmerId, showAllContours]);
   const leafletLabels = useMemo<MapLabel[]>(
     () => [
       ...(showAllContours ? availableContours : []).map((c) => ({
@@ -919,8 +966,16 @@ export function PaxtachiFieldsMap({
           onSelectFarmerRef.current?.(f.id);
         },
       })),
+      ...photoPoints.map((p) => ({
+        id: p.id,
+        at: p,
+        lines: [p.title],
+        color: p.known ? '#10B981' : '#EF4444',
+        camera: true,
+        onClick: () => onSelectPhotoRef.current?.(p.id),
+      })),
     ],
-    [availableContours, farmers, selectedBg?.id, selectedFarmerId, showAllContours]
+    [availableContours, farmers, photoPoints, selectedBg?.id, selectedFarmerId, showAllContours]
   );
 
   return (
@@ -1109,6 +1164,23 @@ export function PaxtachiFieldsMap({
                 );
               })}
 
+              {photoPoints.map((p) => (
+                <AdvancedMarker
+                  key={`photo_${p.id}`}
+                  position={p}
+                  title={p.title}
+                  zIndex={50}
+                  onClick={() => onSelectPhoto?.(p.id)}
+                >
+                  <div
+                    className="w-8 h-8 rounded-full border-2 border-white flex items-center justify-center"
+                    style={{ backgroundColor: p.known ? '#10B981' : '#EF4444' }}
+                  >
+                    📷
+                  </div>
+                </AdvancedMarker>
+              ))}
+
               {operatorGps && (
                 <AdvancedMarker
                   position={{ lat: operatorGps.lat, lng: operatorGps.lng }}
@@ -1189,6 +1261,7 @@ export function PaxtachiFieldsMap({
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
           Suv ochiq
         </span>
+        {photoPoints.length > 0 && <span>📷 Rasm olingan joy (yashil — tanish joy, qizil — tekshirish kerak)</span>}
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
           To‘xtatilgan

@@ -88,7 +88,10 @@ export function verifyActionLocation(action: Rec, ws: AutomationWorkspace): Rec 
   if (!farmer) return action;
   const lat = num(action.lat);
   const lng = num(action.lng);
-  const distance = Math.round(distanceMeters(lat, lng, num(farmer.lat), num(farmer.lng)));
+  let distance = Math.round(distanceMeters(lat, lng, num(farmer.lat), num(farmer.lng)));
+  if (typeof farmer.gateLat === 'number' && typeof farmer.gateLng === 'number') {
+    distance = Math.min(distance, Math.round(distanceMeters(lat, lng, farmer.gateLat, farmer.gateLng)));
+  }
   let flag = str(action.antiFraudFlag);
   const reliable = num(action.gpsAccuracy) <= 150;
   if (reliable && distance > (num(ws.settings.geofenceMaxMeters) || 500)) flag = 'out_of_range';

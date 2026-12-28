@@ -2,6 +2,7 @@ import { localDateIso } from '../lib/geo';
 import { useState } from 'react';
 import JSZip from 'jszip';
 import { Download, Loader2, MapPin, X } from 'lucide-react';
+import { PhotoPlace } from './PhotoPlace';
 import type { PhotoProof } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 
@@ -189,7 +190,7 @@ export function PhotosView({ data, globalSearch }: PhotosViewProps) {
 
       {selected && (
         <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
-          <div className="max-w-2xl w-full bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
+          <div className="max-w-2xl w-full max-h-full overflow-y-auto bg-[#111827] border border-[#1E293B] rounded-xl">
             <div className="px-4 py-3 border-b border-[#1E293B] flex items-center justify-between">
               <div className="text-sm font-semibold text-slate-100">
                 {selected.farmerName} · #{selected.tabletId}
@@ -198,13 +199,18 @@ export function PhotosView({ data, globalSearch }: PhotosViewProps) {
                 <X className="w-4 h-4 text-slate-400" />
               </button>
             </div>
-            <img src={selected.dataUrl} alt={selected.reason} className="w-full max-h-[65vh] object-contain bg-black" />
+            <img src={selected.dataUrl} alt={selected.reason} className="w-full max-h-[50vh] object-contain bg-black" />
             <div className="p-4 text-xs text-slate-300 space-y-1">
               <div>{selected.reason}</div>
               <div className="font-mono text-slate-400">
                 {selected.operatorName} · {selected.capturedAtLabel} · GPS {selected.lat.toFixed(5)}, {selected.lng.toFixed(5)} (±{selected.gpsAccuracy}m)
               </div>
             </div>
+            <PhotoPlace
+              proof={selected}
+              farmer={data.farmers.find((f) => f.id === selected.farmerId)}
+              settings={data.settings}
+            />
           </div>
         </div>
       )}

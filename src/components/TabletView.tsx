@@ -27,7 +27,9 @@ import {
   X,
 } from 'lucide-react';
 import { saveDocRecord, patchDocRecord } from '../lib/dataOps';
+import { createPhotoMap } from '../lib/photoMap';
 import {
+  distanceToField,
   evaluateAntiFraud,
   formatDuration,
   formatM3,
@@ -530,10 +532,20 @@ export function TabletView({
     ctx.fillStyle = '#E2E8F0';
     ctx.fillText(`${tsLabel} · ${profile.displayName} (#${profile.tabletId})`, 14, h - 10);
 
+    const photoMap = gpsReady ? createPhotoMap(selectedFarmer, { lat: gps.lat, lng: gps.lng }) : null;
+    photoMap?.draw(ctx, w - 190, 14);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.62);
     setPhotoDataUrl(dataUrl);
     setCapturedAtLabel(tsLabel);
     stopCamera();
+
+    void photoMap?.loadTiles().then((tiles) => {
+      if (tiles.length === 0) return;
+      photoMap.draw(ctx, w - 190, 14, tiles);
+      const withImagery = canvas.toDataURL('image/jpeg', 0.7);
+      // Skip if the photo was retaken, cancelled or already sent meanwhile
+      setPhotoDataUrl((current) => (current === dataUrl ? withImagery : current));
+    });
   };
 
   const openPlotEditor = (farmer: Farmer) => {
@@ -853,25 +865,11 @@ export function TabletView({
       return;
     }
 
-    if (data.settings.requireGpsStamp) {
-      if (!gpsReady) {
-        setFeedback('GPS aniqlanmadi. Joylashuvga ruxsat bering va ochiq joyda qayta urinib ko‘ring.');
-        return;
-      }
-      const check = evaluateAntiFraud(
-        gps.lat,
-        gps.lng,
-        selectedFarmer.lat,
-        selectedFarmer.lng,
-        gps.accuracy,
-        data.settings
-      );
-      if (check.flag === 'out_of_range') {
-        setFeedback(
-          `Amal bloklandi: siz daladan ${formatM3(check.distanceMeters)} m uzoqdasiz (ruxsat ${data.settings.geofenceMaxMeters} m).`
-        );
-        return;
-      }
+    // Being far away does not block: water is often opened at a gate outside the field.
+    // Such an action is flagged and shown on the dispatcher's map instead.
+    if (data.settings.requireGpsStamp && !gpsReady) {
+      setFeedback('GPS aniqlanmadi. Joylashuvga ruxsat bering va ochiq joyda qayta urinib ko‘ring.');
+      return;
     }
 
     const effectiveDays =
@@ -898,8 +896,7 @@ export function TabletView({
     const { flag, distanceMeters } = evaluateAntiFraud(
       gps.lat,
       gps.lng,
-      selectedFarmer.lat,
-      selectedFarmer.lng,
+      selectedFarmer,
       gps.accuracy,
       data.settings
     );
@@ -2077,7 +2074,7 @@ export function TabletView({
                           <img
                             src={photoDataUrl}
                             alt="Jonli kamera foto-isboti"
-                            className="w-full h-56 object-cover"
+                            className="w-full max-h-96 object-contain bg-black"
                           />
                           <button
                             type="button"
@@ -2085,7 +2082,7 @@ export function TabletView({
                               setPhotoDataUrl('');
                               void startLiveCamera();
                             }}
-                            className="absolute top-3 right-3 px-3.5 py-2 rounded-xl bg-slate-950/90 text-sm font-bold text-white border border-slate-500"
+                            className="absolute bottom-3 right-3 px-3.5 py-2 rounded-xl bg-slate-950/90 text-sm font-bold text-white border border-slate-500"
                           >
                             Qayta olish
                           </button>
@@ -2120,6 +2117,13 @@ export function TabletView({
                       {cameraError && (
                         <p className="text-sm font-bold text-rose-400">{cameraError}</p>
                       )}
+                      {gpsReady &&
+                        distanceToField(gps.lat, gps.lng, selectedFarmer) > data.settings.geofenceMaxMeters && (
+                          <p className="text-sm text-amber-300">
+                            Siz daladan {formatM3(distanceToField(gps.lat, gps.lng, selectedFarmer))} m uzoqdasiz.
+                            Rasm olingan joy xaritada belgilanadi va dispetcher tekshiradi.
+                          </p>
+                        )}
                     </div>
 
                     {/* Reason — Preset chips + single editable input (no duplicate select+input!) */}

@@ -1,4 +1,4 @@
-import type { AntiFraudFlag, SystemSettings } from '../types';
+import type { AntiFraudFlag, Farmer, SystemSettings } from '../types';
 
 export function haversineDistanceMeters(
   lat1: number,
@@ -17,15 +17,25 @@ export function haversineDistanceMeters(
   return Math.round(R * c);
 }
 
+/** Metres to the field centre or to its accepted gate, whichever is nearer. */
+export function distanceToField(
+  lat: number,
+  lng: number,
+  farmer: Pick<Farmer, 'lat' | 'lng' | 'gateLat' | 'gateLng'>
+): number {
+  const toCentre = haversineDistanceMeters(lat, lng, farmer.lat, farmer.lng);
+  if (farmer.gateLat === undefined || farmer.gateLng === undefined) return toCentre;
+  return Math.min(toCentre, haversineDistanceMeters(lat, lng, farmer.gateLat, farmer.gateLng));
+}
+
 export function evaluateAntiFraud(
   photoLat: number,
   photoLng: number,
-  contourLat: number,
-  contourLng: number,
+  farmer: Farmer,
   gpsAccuracy: number,
   settings: SystemSettings | null
 ): { flag: AntiFraudFlag; distanceMeters: number } {
-  const distanceMeters = haversineDistanceMeters(photoLat, photoLng, contourLat, contourLng);
+  const distanceMeters = distanceToField(photoLat, photoLng, farmer);
   const maxMeters = settings?.geofenceMaxMeters ?? 500;
 
   if (gpsAccuracy > 150) {

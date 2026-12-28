@@ -66,6 +66,9 @@ export interface Farmer {
   cropPlots?: CropPlot[];
   polygonPoints?: LatLngPoint[];
   hydropostId?: string;
+  /** Where the water is really opened, when that is away from the field; accepted by staff. */
+  gateLat?: number;
+  gateLng?: number;
   assignedOperatorUid: string;
   assignedOperatorName: string;
   assignedTabletId: string;

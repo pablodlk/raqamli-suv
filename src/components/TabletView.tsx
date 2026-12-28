@@ -53,7 +53,6 @@ import type { PendingItem } from '../hooks/usePendingItems';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useTabletTelemetry } from '../hooks/useTabletTelemetry';
 import { useAuth } from './AuthProvider';
-import { FlowInput, parseFlow } from './FlowInput';
 import { QrScanner } from './QrScanner';
 
 interface TabletViewProps {
@@ -66,6 +65,7 @@ interface TabletViewProps {
 const GPS_MISSING =
   'GPS signali topilmadi. Joylashuvga ruxsat bering, ochiq joyga chiqing va rasmni qayta oling.';
 
+const ASSUMED_FLOW_LPS = 42;
 const DURATION_PRESETS = [1, 2, 3, 5, 7, 10];
 
 const REASON_OPTIONS: Record<ActionType, string[]> = {
@@ -129,7 +129,6 @@ export function TabletView({
   const [pendingAction, setPendingAction] = useState<ActionType | null>(null);
   const [durationDays, setDurationDays] = useState<number>(3);
   const [customDays, setCustomDays] = useState<string>('');
-  const [flowInput, setFlowInput] = useState('');
   const [selectedCrop, setSelectedCrop] = useState<string>('Paxta');
   const [customCrop, setCustomCrop] = useState<string>('');
   const [selectedPlotId, setSelectedPlotId] = useState<string>('');
@@ -711,7 +710,6 @@ export function TabletView({
     setPlotEditError(null);
     setDurationDays(farmer.plannedDurationDays && farmer.plannedDurationDays > 0 ? farmer.plannedDurationDays : 3);
     setCustomDays('');
-    setFlowInput('');
     if (action === 'open') {
       const plots = normalizeFarmerPlots(farmer);
       if (plots.length > 1) {
@@ -830,12 +828,6 @@ export function TabletView({
       return;
     }
 
-    const measuredFlow = parseFlow(flowInput);
-    if (pendingAction === 'open' && measuredFlow === null) {
-      setFeedback('Suv oqimini (l/s) kiriting: berilgan suv hajmi shunga qarab hisoblanadi.');
-      return;
-    }
-
     if (data.settings.blockGallery && !photoDataUrl) {
       setFeedback('Jonli kameradan foto-isbot olish majburiy.');
       return;
@@ -891,7 +883,8 @@ export function TabletView({
     const nextSessionStartMs = pendingAction === 'open' ? now : 0;
     const nextAccumulatedSeconds =
       pendingAction === 'pause' ? live.totalSec : pendingAction === 'close' ? 0 : live.totalSec;
-    const nextFlowRateLps = pendingAction === 'open' ? (measuredFlow ?? 0) : 0;
+    // Nobody measures the flow in the field, so every volume is an estimate at this rate
+    const nextFlowRateLps = pendingAction === 'open' ? ASSUMED_FLOW_LPS : 0;
     const nextPlannedDurationDays = pendingAction === 'close' ? 0 : effectiveDays;
     const nextPlannedEndMs =
       pendingAction === 'open'
@@ -1179,14 +1172,6 @@ export function TabletView({
         : [],
     [data.waterActions, selectedFarmer]
   );
-
-  const previousFlow = useMemo(() => {
-    if (!selectedFarmer) return null;
-    const last = data.waterActions
-      .filter((a) => a.farmerId === selectedFarmer.id && a.actionType === 'open' && a.flowRateLps > 0)
-      .reduce<string>((newest, a) => (a.createdAt > newest ? a.createdAt : newest), '');
-    return data.waterActions.find((a) => a.farmerId === selectedFarmer.id && a.createdAt === last)?.flowRateLps ?? null;
-  }, [data.waterActions, selectedFarmer]);
 
   const shownFix = photoDataUrl ? photoFix : gps;
   const selectedLive = selectedFarmer ? computeLiveMetrics(selectedFarmer) : null;
@@ -1715,13 +1700,6 @@ export function TabletView({
                             className="w-full h-12 px-4 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
                           />
                         </div>
-
-                        <FlowInput
-                          key={selectedFarmer.id}
-                          value={flowInput}
-                          onChange={setFlowInput}
-                          previous={previousFlow}
-                        />
 
                         {/* Crop & Split-Plot Selection + Inline Worker Editor */}
                         <div className="space-y-2.5">

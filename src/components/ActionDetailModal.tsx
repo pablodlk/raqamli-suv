@@ -38,7 +38,7 @@ export function ActionDetailModal({ data, actionId, isOnline, onClose }: ActionD
     ['Hudud', action.massif],
     ['Maydon va ekin', farmer ? `${farmer.areaHa} ga · ${farmer.cropType}` : '—'],
     ...(action.actionType === 'open'
-      ? ([['Suv oqimi', `${action.flowRateLps} l/s`], ['Reja', action.plannedDurationDays ? `${action.plannedDurationDays} kun` : '—']] as [string, string][])
+      ? ([['Reja', action.plannedDurationDays ? `${action.plannedDurationDays} kun` : '—']] as [string, string][])
       : ([
           ['Suv oqqan vaqt', action.durationSeconds > 0 ? formatDuration(action.durationSeconds) : '—'],
           ['Shu sug‘orishda berildi', opening ? `${formatM3(Math.max(0, action.volumeM3 - opening.volumeM3))} m³` : '—'],

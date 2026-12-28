@@ -16,6 +16,7 @@ import { formatM3 } from '../lib/geo';
 import type { CropPlot, Farmer } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useAuth } from './AuthProvider';
+import { FarmerEditModal } from './FarmerEditModal';
 import { FieldContourMap, PaxtachiFieldsMap } from './FieldContourMap';
 
 interface FarmersViewProps {
@@ -37,6 +38,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
   const [selectedId, setSelectedId] = useState<string>('');
   const [selectedPlotId, setSelectedPlotId] = useState<string>('');
   const [adding, setAdding] = useState(false);
+  const [editingFarmer, setEditingFarmer] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [deleting, setDeleting] = useState(false);
 
@@ -581,6 +583,9 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
           </div>
         </div>
 
+        {selected && editingFarmer && (
+          <FarmerEditModal key={selected.id} farmer={selected} onClose={() => setEditingFarmer(false)} />
+        )}
         {selected && (
           <div className="lg:col-span-5 bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-4">
             <div className="flex items-start justify-between gap-2">
@@ -590,15 +595,28 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                   {selected.farmName} · {selected.contourNumber}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedId('');
-                  setSelectedPlotId('');
-                }}
-              >
-                <X className="w-4 h-4 text-slate-400 hover:text-slate-100" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {isDispatcherOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingFarmer(true)}
+                    className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500/25 text-sky-300 text-xs font-semibold inline-flex items-center gap-1"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    Fermerni tahrirlash
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Yopish"
+                  onClick={() => {
+                    setSelectedId('');
+                    setSelectedPlotId('');
+                  }}
+                >
+                  <X className="w-4 h-4 text-slate-400 hover:text-slate-100" />
+                </button>
+              </div>
             </div>
 
             {/* Real Satellite Contour Map */}

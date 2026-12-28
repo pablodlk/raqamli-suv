@@ -90,7 +90,31 @@ function buildSampleActions(farmers: Farmer[]): WaterAction[] {
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+export const SAMPLE_FARMER_IDS = new Set(Object.keys(VERIFIED_FARMER_CONTOURS));
+
+/** What a new installation starts with: no farmers and no invented readings. */
 function buildInitialSnapshot(): LocalWorkspaceSnapshot {
+  const sample = buildSampleSnapshot();
+  return {
+    ...sample,
+    farmers: [],
+    operators: sample.operators.filter((o) => o.id === 'tablet_local_01'),
+    hydroposts: sample.hydroposts.map((h) => ({
+      ...h,
+      flowRateLps: 0,
+      waterLevelCm: 0,
+      pressureBar: 0,
+      gateOpenPercent: 0,
+      status: 'normal',
+    })),
+    incidents: [],
+    waterActions: [],
+    schedules: [],
+  };
+}
+
+/** Invented farmers and irrigations for trying the program out. */
+export function buildSampleSnapshot(): LocalWorkspaceSnapshot {
   const now = new Date().toISOString();
   const cBahrom = VERIFIED_FARMER_CONTOURS.farm_bahrom_412;
   const cJuma = VERIFIED_FARMER_CONTOURS.farm_jumanazar_208;

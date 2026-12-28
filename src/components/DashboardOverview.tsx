@@ -28,7 +28,9 @@ import { formatDuration, formatM3, formatUzTimestamp, localDateIso } from '../li
 import { getCropColor, normalizeFarmerPlots, shortCropLabel } from '../lib/crops';
 import { isNotIrrigated, liveSeasonM3, sameIrrigation, summarizeIrrigation } from '../lib/irrigation';
 import { ACTION_LOOK, hasPosition, toPhotoPoint } from '../lib/photoPoints';
+import { buildSampleSnapshot } from '../lib/localStore';
 import { seedInitialWorkspaceData } from '../lib/seedService';
+import { restoreBackup } from '../lib/serverSync';
 import { useAuth } from './AuthProvider';
 import { FieldContourMap, PaxtachiFieldsMap } from './FieldContourMap';
 import { FarmerPassportModal } from './FarmerPassportModal';
@@ -59,7 +61,8 @@ export function DashboardOverview({
   isOnline = true,
   onNavigateSection,
 }: DashboardOverviewProps) {
-  const { profile, isAdmin } = useAuth();
+  const { profile, isAdmin, isLocalSession } = useAuth();
+  const [seedError, setSeedError] = useState('');
   const [seeding, setSeeding] = useState(false);
   const [selectedActionId, setSelectedActionId] = useState('');
   const [mapFilter, setMapFilter] = useState<MapStatusFilter>('all');
@@ -77,8 +80,28 @@ export function DashboardOverview({
     if (!profile) return;
     setSeeding(true);
     try {
-      await seedInitialWorkspaceData(profile);
-      await data.reloadSettingsAndLogs();
+      if (isLocalSession) {
+        const sample = buildSampleSnapshot();
+        const { operators, settings, auditLogs, notifications } = data;
+        const known = new Set(operators.map((o) => o.id));
+        await restoreBackup(
+          JSON.stringify({
+            format: 'raqamli-suv-backup',
+            workspace: {
+              ...sample,
+              settings,
+              auditLogs,
+              notifications,
+              operators: [...operators, ...sample.operators.filter((o) => !known.has(o.id))],
+            },
+          })
+        );
+      } else {
+        await seedInitialWorkspaceData(profile);
+        await data.reloadSettingsAndLogs();
+      }
+    } catch (err) {
+      setSeedError(err instanceof Error ? err.message : 'Yuklashda xatolik');
     } finally {
       setSeeding(false);
     }
@@ -303,17 +326,27 @@ export function DashboardOverview({
       {isAdmin && isEmpty && (
         <div className="p-4 rounded-xl bg-[#111827] border border-[#1E293B] flex flex-wrap items-center justify-between gap-3">
           <span className="text-sm text-slate-300">
-            Baza bo‘sh. Boshlang‘ich Paxtachi ma’lumotlarini yuklaysizmi?
+            Hali fermer yo‘q. Haqiqiy fermerlarni qo‘shing yoki sinab ko‘rish uchun namuna yuklang.
+            {seedError && <span className="block text-rose-400">{seedError}</span>}
           </span>
+          <span className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigateSection?.('farmers')}
+            className="h-9 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs"
+          >
+            Fermer qo‘shish
+          </button>
           <button
             type="button"
             onClick={() => void handleSeed()}
             disabled={seeding}
-            className="h-9 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5"
+            className="h-9 px-4 rounded-lg bg-[#0B1120] border border-[#1E293B] hover:border-sky-500/50 disabled:opacity-60 text-slate-200 font-medium text-xs inline-flex items-center gap-1.5"
           >
             <Database className="w-4 h-4" />
-            {seeding ? 'Yuklanmoqda...' : 'Ma’lumotlarni yuklash'}
+            {seeding ? 'Yuklanmoqda...' : 'Namuna yuklash'}
           </button>
+          </span>
         </div>
       )}
 

@@ -6,6 +6,7 @@ import { sendTelegramAlert } from '../lib/serverSync';
 import type { SystemSettings } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useAuth } from './AuthProvider';
+import { BackupPanel } from './BackupPanel';
 
 interface SettingsViewProps {
   data: WorkspaceData;
@@ -270,6 +271,8 @@ export function SettingsView({ data }: SettingsViewProps) {
           </label>
         </div>
       </div>
+
+      {isAdmin && isLocalSession && <BackupPanel data={data} />}
 
       {/* Audit Log Panel */}
       <div className="bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">

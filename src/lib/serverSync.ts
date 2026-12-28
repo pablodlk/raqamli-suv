@@ -246,6 +246,41 @@ export async function deleteManagedAccount(id: string): Promise<{ ok: boolean; e
   return { ok: true };
 }
 
+async function throwIfFailed(res: Response): Promise<Response> {
+  if (res.ok) return res;
+  notifyIfExpired(res.status);
+  const json = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(json.error || 'Server so‘rovni bajarmadi.');
+}
+
+export async function downloadBackup(): Promise<Blob> {
+  const res = await fetch('/api/backup', { credentials: 'include', headers: getAuthHeaders() });
+  return (await throwIfFailed(res)).blob();
+}
+
+/** Replaces everything on the server with the contents of a backup file. */
+export async function restoreBackup(json: string): Promise<void> {
+  await throwIfFailed(
+    await fetch('/api/backup/restore', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders(),
+      body: json,
+    })
+  );
+}
+
+export async function clearSampleData(): Promise<void> {
+  await throwIfFailed(
+    await fetch('/api/workspace/clear-samples', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders(),
+      body: '{}',
+    })
+  );
+}
+
 export async function sendTelegramAlert(
   text: string,
   chatId?: string

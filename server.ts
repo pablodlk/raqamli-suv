@@ -5,10 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createAutomation,
+  tashkentIso,
   verifyActionLocation,
   type AutomationState,
   type TelegramResult,
 } from './server/automation.ts';
+import { BACKUP_FORMAT, backupStamp, parseBackup, withoutSamples } from './server/backup.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
@@ -73,6 +75,15 @@ function normalizeSecretHash(raw: string | undefined, fallbackHash: string): str
     return trimmed;
   }
   return hashPassword(trimmed);
+}
+
+// The fallback passwords below are published with the source code, so they are for development only
+if (isProd) {
+  const missing = ['DASHBOARD_ADMIN_PASSWORD_HASH', 'TABLET_PASSWORD_HASH'].filter((k) => !process.env[k]?.trim());
+  if (missing.length > 0) {
+    console.error(`Server not started. Set these environment variables first: ${missing.join(', ')}`);
+    process.exit(1);
+  }
 }
 
 const CONFIGURED_LOGIN = process.env.TABLET_LOGIN?.trim() || 'planshet#1';
@@ -423,6 +434,33 @@ function saveWorkspace(next: ServerWorkspaceSnapshot): void {
   broadcastWorkspaceUpdate(workspaceCache.version, workspaceCache.updatedAt);
 }
 
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const DAILY_BACKUPS = 14;
+
+/** Copy on the server's own disk, against mistakes and damaged files. Photos stay in their folder. */
+function writeServerBackup(name: string): void {
+  if (!workspaceCache) return;
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  writeJsonAtomic(path.join(BACKUP_DIR, `${name}.json`), {
+    format: BACKUP_FORMAT,
+    createdAt: new Date().toISOString(),
+    workspace: workspaceCache,
+    accounts: accountsCache,
+  });
+}
+
+function dailyBackup(): void {
+  const name = `daily-${tashkentIso(Date.now()).slice(0, 10)}`;
+  if (!workspaceCache || fs.existsSync(path.join(BACKUP_DIR, `${name}.json`))) return;
+  writeServerBackup(name);
+  const old = fs
+    .readdirSync(BACKUP_DIR)
+    .filter((x) => /^daily-\d{4}-\d{2}-\d{2}\.json$/.test(x))
+    .sort()
+    .slice(0, -DAILY_BACKUPS);
+  for (const x of old) fs.rmSync(path.join(BACKUP_DIR, x), { force: true });
+}
+
 async function callTelegram(method: string, body: FormData | Record<string, unknown>): Promise<boolean> {
   const isForm = body instanceof FormData;
   const resp = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN?.trim()}/${method}`, {
@@ -528,7 +566,67 @@ async function getWeather(): Promise<unknown[]> {
 async function start() {
   const app = express();
   app.set('trust proxy', 1);
+
+  const adminOnly = (req: Request, res: Response, next: NextFunction): void => {
+    const session = getRequestSession(req);
+    if (session?.role === 'admin') {
+      next();
+      return;
+    }
+    res.status(session ? 403 : 401).json({ error: 'Faqat administrator uchun.' });
+  };
+
+  // Registered before the general parser: a backup with photos is far larger than other requests
+  app.post('/api/backup/restore', adminOnly, express.json({ limit: '200mb' }), (req: Request, res: Response) => {
+    const backup = parseBackup(req.body);
+    if (!backup) {
+      res.status(400).json({ error: 'Bu zaxira fayli emas yoki u buzilgan. Hech narsa o‘zgartirilmadi.' });
+      return;
+    }
+    writeServerBackup(`before-restore-${backupStamp()}`);
+    fs.mkdirSync(PHOTOS_DIR, { recursive: true });
+    for (const [id, image] of backup.photos) fs.writeFileSync(photoPath(id), image);
+    if (backup.accounts) {
+      accountsCache = backup.accounts as unknown as StoredAccount[];
+      saveAccounts();
+    }
+    saveWorkspace({ ...backup.workspace, version: 0, updatedAt: '' });
+    res.json({ ok: true });
+  });
+
   app.use(express.json({ limit: '8mb' }));
+
+  app.get('/api/backup', adminOnly, (_req: Request, res: Response) => {
+    if (!workspaceCache) {
+      res.status(409).json({ error: 'Serverda hali ma’lumot yo‘q.' });
+      return;
+    }
+    const photos: Record<string, string> = {};
+    for (const { id } of workspaceCache.photoProofs) {
+      if (SAFE_ID_RE.test(id) && fs.existsSync(photoPath(id))) {
+        photos[id] = fs.readFileSync(photoPath(id)).toString('base64');
+      }
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      format: BACKUP_FORMAT,
+      createdAt: new Date().toISOString(),
+      workspace: workspaceCache,
+      accounts: accountsCache,
+      photos,
+    });
+  });
+
+  app.post('/api/workspace/clear-samples', adminOnly, (_req: Request, res: Response) => {
+    if (!workspaceCache) {
+      res.status(409).json({ error: 'Serverda hali ma’lumot yo‘q.' });
+      return;
+    }
+    writeServerBackup(`before-clear-${backupStamp()}`);
+    // Photo files stay on disk, so that copy can still be restored in full
+    saveWorkspace(withoutSamples(workspaceCache));
+    res.json({ ok: true });
+  });
 
   app.get('/healthz', (_req: Request, res: Response) => {
     res.json({ ok: true });
@@ -649,6 +747,11 @@ async function start() {
     }
     if (workspaceCache) {
       res.json({ workspace: workspaceCache, seeded: false });
+      return;
+    }
+    if (session.role !== 'admin') {
+      // Otherwise any tablet could fill an empty server with its own old copy
+      res.status(403).json({ error: 'Bazani administrator yaratadi.' });
       return;
     }
     const body = sanitizeRecordObject(req.body);
@@ -1164,7 +1267,14 @@ async function start() {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
 
-  const runTick = () => automation.tick().catch((err) => console.error('Automation failed:', err));
+  const runTick = async () => {
+    try {
+      dailyBackup();
+    } catch (err) {
+      console.error('Daily backup failed:', err);
+    }
+    await automation.tick().catch((err) => console.error('Automation failed:', err));
+  };
   void runTick();
   setInterval(runTick, 60_000);
   void registerTelegramWebhook();

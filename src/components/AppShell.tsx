@@ -4,7 +4,6 @@ import {
   BarChart3,
   Bell,
   CalendarDays,
-  CreditCard,
   Droplets,
   Gauge,
   LayoutDashboard,
@@ -49,7 +48,7 @@ interface NavItem {
 
 const PRIMARY_NAV: NavItem[] = [
   { id: 'overview', label: 'Boshqaruv', icon: LayoutDashboard },
-  { id: 'fields', label: 'Dalalar', icon: Sprout },
+  { id: 'fields', label: 'Sug‘orish hisobi', icon: Sprout },
   { id: 'farmers', label: 'Fermerlar', icon: Users },
   { id: 'schedule', label: 'Jadval', icon: CalendarDays },
   { id: 'tablets', label: 'Xodimlar', icon: Tablet },
@@ -57,19 +56,17 @@ const PRIMARY_NAV: NavItem[] = [
 
 const CONTROL_NAV: NavItem[] = [
   { id: 'hydroposts', label: 'Gidropostlar', icon: Gauge },
-  { id: 'billing', label: 'Hisob-kitob', icon: CreditCard },
   { id: 'incidents', label: 'Avariyalar', icon: AlertTriangle },
   { id: 'analytics', label: 'Hisobotlar', icon: BarChart3 },
 ];
 
 const SECTION_TITLES: Partial<Record<DashboardSection, string>> = {
   overview: 'Boshqaruv',
-  fields: 'Dalalar',
+  fields: 'Sug‘orish hisobi',
   farmers: 'Fermerlar',
   schedule: 'Sug‘orish jadvali',
   tablets: 'Xodimlar',
   hydroposts: 'Gidropostlar',
-  billing: 'Hisob-kitob',
   incidents: 'Avariyalar',
   photos: 'Foto-isbotlar',
   analytics: 'Hisobotlar',

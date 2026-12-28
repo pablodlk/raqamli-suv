@@ -1,4 +1,4 @@
-// Server-side automation: tablet presence, usage history, billing, Telegram alerts and reports.
+// Server-side automation: tablet presence, usage history, Telegram alerts and reports.
 type Rec = { id: string; [key: string]: unknown };
 
 export interface AutomationWorkspace {
@@ -8,7 +8,6 @@ export interface AutomationWorkspace {
   incidents: Rec[];
   waterActions: Rec[];
   photoProofs: Rec[];
-  invoices: Rec[];
   notifications: Rec[];
   settings: Record<string, unknown>;
 }
@@ -73,64 +72,6 @@ export function liveUsedM3(f: Rec, now: number): number {
   if (f.status !== 'open' || !start) return num(f.usedM3);
   const seconds = Math.max(0, (now - start) / 1000);
   return num(f.usedM3) + (seconds * Math.max(1, num(f.flowRateLps) || 36)) / 1000;
-}
-
-function tieredCost(volume: number, limit: number, base: number, over: number): number {
-  return Math.min(volume, limit) * base + Math.max(0, volume - limit) * over;
-}
-
-/**
- * Keeps a farmer's invoice in step with metered use. Only the added volume is priced,
- * at today's tariff, so changing the tariff never re-prices water already billed.
- */
-export function updateInvoice(
-  invoices: Rec[],
-  prev: Rec | undefined,
-  farmer: Rec,
-  settings: Record<string, unknown>,
-  now = Date.now()
-): Rec[] {
-  const id = `inv_${farmer.id}`;
-  const existing = invoices.find((i) => i.farmerId === farmer.id);
-  const volume = num(farmer.usedM3);
-  const billed = existing ? num(existing.volumeM3) : 0;
-  if (volume === billed || (!prev && !existing && volume === 0)) return invoices;
-
-  const limit = num(farmer.seasonalLimitM3);
-  const base = num(settings.baseTariff) || 450;
-  const over = num(settings.overLimitTariff) || Math.round(base * (num(settings.overLimitMultiplier) || 1.5));
-  const total = Math.max(
-    0,
-    Math.round(
-      num(existing?.totalAmount) + tieredCost(volume, limit, base, over) - tieredCost(billed, limit, base, over)
-    )
-  );
-  const paid = existing ? num(existing.paidAmount) : 0;
-  const debt = Math.max(0, total - paid);
-  const iso = new Date(now).toISOString();
-  const next: Rec = {
-    paymentMethod: 'bank',
-    periodLabel: `${tashkentIso(now).slice(0, 4)}-yil mavsumi`,
-    createdAt: iso,
-    ...existing,
-    id: existing?.id ?? id,
-    farmerId: farmer.id,
-    farmerName: farmer.name,
-    farmName: farmer.farmName,
-    massif: farmer.massif,
-    contourNumber: farmer.contourNumber,
-    volumeM3: volume,
-    limitM3: limit,
-    overLimitM3: Math.max(0, volume - limit),
-    baseTariff: base,
-    overTariff: over,
-    totalAmount: total,
-    paidAmount: paid,
-    debtAmount: debt,
-    status: debt === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
-    updatedAt: iso,
-  };
-  return existing ? invoices.map((i) => (i === existing ? next : i)) : [...invoices, next];
 }
 
 function distanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -287,7 +228,8 @@ export function createAutomation<W extends AutomationWorkspace>(deps: Deps<W>) {
     const used = totalUsed(ws, now);
     const over = ws.farmers.filter((f) => num(f.seasonalLimitM3) > 0 && liveUsedM3(f, now) > num(f.seasonalLimitM3));
     const actions = ws.waterActions.filter((a) => Date.parse(str(a.createdAt)) >= since);
-    const debt = ws.invoices.reduce((s, i) => s + num(i.debtAmount), 0);
+    const active = new Set(actions.map((a) => a.farmerId));
+    const irrigated = ws.farmers.filter((f) => f.status === 'open' || active.has(f.id)).length;
     return [
       `📊 ${title} (${tashkentIso(now).slice(0, 10)})`,
       `Davr sarfi: ${m3(usedSince(ws, since, now))} m³`,
@@ -296,7 +238,7 @@ export function createAutomation<W extends AutomationWorkspace>(deps: Deps<W>) {
       `Amallar: ${actions.length}, foto bilan: ${actions.filter((a) => a.hasPhoto).length}`,
       `Faol avariyalar: ${ws.incidents.filter((i) => i.status !== 'resolved').length}`,
       `Limitdan oshgan: ${over.length}${over.length ? ` (${over.slice(0, 8).map((f) => str(f.contourNumber)).join(', ')})` : ''}`,
-      `Qarzdorlik: ${m3(debt)} so‘m`,
+      `Davrda sug‘organ fermerlar: ${irrigated}, sug‘ormagan: ${ws.farmers.length - irrigated}`,
     ].join('\n');
   }
 

@@ -273,7 +273,6 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
         lat: targetContour ? targetContour.center.lat : 40.053658,
         lng: targetContour ? targetContour.center.lng : 65.637634,
         polygonPoints: targetContour ? targetContour.points : undefined,
-        paidAmountSum: 0,
         createdAt: now,
         updatedAt: now,
       });

@@ -20,7 +20,8 @@ import {
 } from '../lib/crops';
 import { recordAuditLog } from '../lib/dataOps';
 import { exportFarmersCsvUtf8, exportFullReportXlsx } from '../lib/excelExport';
-import { formatCurrency, formatM3 } from '../lib/geo';
+import { formatM3, formatUzTimestamp } from '../lib/geo';
+import { isNotIrrigated, summarizeIrrigation } from '../lib/irrigation';
 import { sendTelegramAlert } from '../lib/serverSync';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useAuth } from './AuthProvider';
@@ -52,11 +53,6 @@ export function AnalyticsView({
     [data.farmers, massifFilter]
   );
 
-  const invoices = useMemo(
-    () => data.invoices.filter((i) => massifFilter === 'all' || i.massif === massifFilter),
-    [data.invoices, massifFilter]
-  );
-
   const actions = useMemo(() => {
     const now = Date.now();
     const cutoff =
@@ -68,11 +64,15 @@ export function AnalyticsView({
     });
   }, [data.waterActions, massifFilter, range]);
 
-  const totalUsed = farmers.reduce((s, f) => s + f.usedM3, 0);
+  const irrigationRows = useMemo(
+    () => summarizeIrrigation(farmers, data.waterActions, range === 'all' ? 'season' : range),
+    [farmers, data.waterActions, range]
+  );
+  const notIrrigated = irrigationRows.filter(isNotIrrigated);
+  const irrigationTotal = irrigationRows.reduce((s, r) => s + r.count, 0);
+  const totalUsed = irrigationRows.reduce((s, r) => s + r.seasonM3, 0);
   const totalLimit = farmers.reduce((s, f) => s + f.seasonalLimitM3, 0);
   const savedM3 = Math.max(0, totalLimit - totalUsed);
-  const savedSum = savedM3 * data.settings.baseTariff;
-  const totalDebt = invoices.reduce((s, i) => s + i.debtAmount, 0);
   const efficiencyPct =
     totalLimit > 0
       ? Math.min(100, Math.round((1 - Math.max(0, totalUsed - totalLimit) / totalLimit) * 1000) / 10)
@@ -109,10 +109,10 @@ export function AnalyticsView({
     return Array.from(map.values()).sort((a, b) => b.m3 - a.m3);
   }, [farmers]);
 
-  const topDebtors = useMemo(
-    () => [...invoices].filter((i) => i.debtAmount > 0).sort((a, b) => b.debtAmount - a.debtAmount).slice(0, 6),
-    [invoices]
-  );
+  const longestDry = irrigationRows
+    .filter((r) => r.farmer.status !== 'open')
+    .sort((a, b) => (a.lastMs ?? 0) - (b.lastMs ?? 0))
+    .slice(0, 6);
 
   // Farmers at >= 90% of seasonal limit
   const nearLimitFarmers = useMemo(
@@ -145,7 +145,8 @@ export function AnalyticsView({
     ['Mavsumiy limit', `${formatM3(totalLimit)} m³`],
     ['Samaradorlik', `${efficiencyPct}%`],
     ['Qoldiq suv', `${formatM3(savedM3)} m³`],
-    ['Qarzdorlik', formatCurrency(totalDebt)],
+    ['Sug‘orildi / sug‘orilmadi', `${farmers.length - notIrrigated.length} / ${notIrrigated.length} ta fermer`],
+    ['Jami sug‘orishlar', `${irrigationTotal} marta`],
     ['Qayd etilgan amallar', `${actions.length} ta`],
   ];
   const reportTitle = `Suv hisoboti — ${massifFilter === 'all' ? 'barcha massivlar' : massifFilter}`;
@@ -271,7 +272,6 @@ export function AnalyticsView({
               onClick={() =>
                 exportFullReportXlsx({
                   farmers,
-                  invoices,
                   waterActions: actions,
                   schedules: data.schedules ?? [],
                 })
@@ -314,8 +314,7 @@ export function AnalyticsView({
         <ReportModal
           title={reportTitle}
           summary={reportSummary}
-          farmers={farmers}
-          invoices={invoices}
+          rows={irrigationRows}
           onClose={() => setReportOpen(false)}
         />
       )}
@@ -352,14 +351,14 @@ export function AnalyticsView({
           <div className="text-xs text-slate-500 mt-1">{actions.length} ta qayd etilgan amal</div>
         </div>
         <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Tejalgan suv qiymati</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-sky-400 mt-1">{formatCurrency(savedSum)}</div>
-          <div className="text-xs text-slate-500 mt-1">Qoldiq: {formatM3(savedM3)} m³</div>
+          <div className="text-xs text-slate-400">Sug‘organ fermerlar</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-sky-400 mt-1">{farmers.length - notIrrigated.length} / {farmers.length}</div>
+          <div className="text-xs text-slate-500 mt-1">Jami {irrigationTotal} marta sug‘orilgan</div>
         </div>
         <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Umumiy qarzdorlik</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-rose-400 mt-1">{formatCurrency(totalDebt)}</div>
-          <div className="text-xs text-slate-500 mt-1">{topDebtors.length} ta qarzdor xo‘jalik</div>
+          <div className="text-xs text-slate-400">Sug‘ormagan fermerlar</div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-amber-400 mt-1">{notIrrigated.length} ta</div>
+          <div className="text-xs text-slate-500 mt-1">{range === 'all' ? 'Mavsum boshidan' : range === '7d' ? 'Oxirgi 7 kunda' : 'Oxirgi 30 kunda'}</div>
         </div>
       </div>
 
@@ -458,10 +457,10 @@ export function AnalyticsView({
         </div>
       </div>
 
-      {topDebtors.length > 0 && (
+      {longestDry.length > 0 && (
         <div className="bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#1E293B] text-sm font-semibold text-slate-100">
-            Eng katta qarzdor fermerlar
+            Uzoq vaqtdan beri suv olmagan fermerlar
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -469,23 +468,21 @@ export function AnalyticsView({
                 <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
                   <th className="py-2.5 px-4 font-medium">Fermer</th>
                   <th className="py-2.5 px-4 font-medium">Massiv</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Ortiqcha (m³)</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Qarz summasi</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Mavsumiy sarf (m³)</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Oxirgi sug‘orish</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1E293B]">
-                {topDebtors.map((d) => (
-                  <tr key={d.id} className="hover:bg-[#172033]/40">
+                {longestDry.map(({ farmer: f, seasonM3, lastMs }) => (
+                  <tr key={f.id} className="hover:bg-[#172033]/40">
                     <td className="py-3 px-4">
-                      <div className="font-medium text-slate-100">{d.farmerName}</div>
-                      <div className="text-xs text-slate-400">{d.farmName} · {d.contourNumber}</div>
+                      <div className="font-medium text-slate-100">{f.name}</div>
+                      <div className="text-xs text-slate-400">{f.farmName} · {f.contourNumber}</div>
                     </td>
-                    <td className="py-3 px-4 text-sm text-slate-300">{d.massif}</td>
+                    <td className="py-3 px-4 text-sm text-slate-300">{f.massif}</td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">{formatM3(seasonM3)}</td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-amber-400">
-                      {formatM3(d.overLimitM3)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-rose-400">
-                      {formatCurrency(d.debtAmount)}
+                      {lastMs ? formatUzTimestamp(new Date(lastMs)) : 'Qayd yo‘q'}
                     </td>
                   </tr>
                 ))}

@@ -4,7 +4,6 @@ import { updateLocalWorkspace } from './localStore';
 import { enqueueServerOp } from './outbox';
 import type {
   AuditLog,
-  BillingInvoice,
   Farmer,
   Hydropost,
   Incident,
@@ -30,7 +29,6 @@ export type PatchCollectionName =
   | 'farmers'
   | 'hydroposts'
   | 'incidents'
-  | 'billingInvoices'
   | 'schedules'
   | 'notifications';
 
@@ -147,14 +145,6 @@ export async function patchDocRecord(
           ...prev,
           incidents: prev.incidents.map((i) =>
             i.id === id ? ({ ...i, ...patch } as Incident) : i
-          ),
-        };
-      }
-      if (collectionName === 'billingInvoices') {
-        return {
-          ...prev,
-          invoices: prev.invoices.map((inv) =>
-            inv.id === id ? ({ ...inv, ...patch } as BillingInvoice) : inv
           ),
         };
       }

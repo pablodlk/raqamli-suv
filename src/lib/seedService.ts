@@ -1,14 +1,12 @@
 import { doc, getDoc, setDoc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import type {
-  BillingInvoice,
   Farmer,
   Hydropost,
   Incident,
   SystemSettings,
   UserProfile,
 } from '../types';
-import { calculateTieredBilling } from './geo';
 import { VERIFIED_FARMER_CONTOURS } from './paxtachiContours';
 
 export const DEFAULT_SETTINGS: SystemSettings = {
@@ -238,7 +236,6 @@ export async function seedInitialWorkspaceData(adminUser: UserProfile): Promise<
       lastReason: 'Rejali sug‘orish (bosqich-2)',
       lat: cBahrom.lat,
       lng: cBahrom.lng,
-      paidAmountSum: 8302500,
       createdAt: now,
       updatedAt: now,
     },
@@ -269,7 +266,6 @@ export async function seedInitialWorkspaceData(adminUser: UserProfile): Promise<
       lastReason: 'Asosiy kanalda suv uzildi',
       lat: cJuma.lat,
       lng: cJuma.lng,
-      paidAmountSum: 4500000,
       createdAt: now,
       updatedAt: now,
     },
@@ -299,7 +295,6 @@ export async function seedInitialWorkspaceData(adminUser: UserProfile): Promise<
       lastReason: 'Grafik bo‘yicha navbat',
       lat: cAzamat.lat,
       lng: cAzamat.lng,
-      paidAmountSum: 3069000,
       createdAt: now,
       updatedAt: now,
     },
@@ -330,7 +325,6 @@ export async function seedInitialWorkspaceData(adminUser: UserProfile): Promise<
       lastReason: 'Limitdan oshgan (nazoratda)',
       lat: cShavkat.lat,
       lng: cShavkat.lng,
-      paidAmountSum: 4500000,
       createdAt: now,
       updatedAt: now,
     },
@@ -361,7 +355,6 @@ export async function seedInitialWorkspaceData(adminUser: UserProfile): Promise<
       lastReason: 'Sug‘orish tugadi',
       lat: cShoira.lat,
       lng: cShoira.lng,
-      paidAmountSum: 4095000,
       createdAt: now,
       updatedAt: now,
     },
@@ -369,34 +362,6 @@ export async function seedInitialWorkspaceData(adminUser: UserProfile): Promise<
   for (const f of farmers) {
     const { id, ...data } = f;
     batch.set(doc(db, 'farmers', id), data);
-  }
-
-  // 5. Seed billing invoices computed from 450 / 675 UZS tiered formula
-  for (const f of farmers) {
-    const calc = calculateTieredBilling(f.usedM3, f.seasonalLimitM3, 450, 675);
-    const paid = Math.min(f.paidAmountSum ?? 0, calc.totalAmount);
-    const debt = Math.max(0, calc.totalAmount - paid);
-    const inv: Omit<BillingInvoice, 'id'> = {
-      farmerId: f.id,
-      farmerName: f.name,
-      farmName: f.farmName,
-      massif: f.massif,
-      contourNumber: f.contourNumber,
-      periodLabel: 'Dekabr 2026',
-      volumeM3: f.usedM3,
-      limitM3: f.seasonalLimitM3,
-      overLimitM3: calc.overLimitM3,
-      baseTariff: 450,
-      overTariff: 675,
-      totalAmount: calc.totalAmount,
-      paidAmount: paid,
-      debtAmount: debt,
-      paymentMethod: f.id.includes('azamat') ? 'electronic' : f.id.includes('shoira') ? 'cash' : 'bank',
-      status: debt === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
-      createdAt: now,
-      updatedAt: now,
-    };
-    batch.set(doc(db, 'billingInvoices', `inv_${f.id}`), inv);
   }
 
   // 6. Seed incidents
@@ -461,7 +426,7 @@ export async function seedInitialWorkspaceData(adminUser: UserProfile): Promise<
     actorName: adminUser.displayName,
     action: 'INIT_SEED',
     target: 'system',
-    summary: 'Boshlang‘ich hudud, fermer, gidropost, billing va avariya ma’lumotlari yuklandi.',
+    summary: 'Boshlang‘ich hudud, fermer, gidropost va avariya ma’lumotlari yuklandi.',
     createdAt: now,
   });
 

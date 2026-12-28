@@ -45,10 +45,8 @@ export function SettingsView({ data }: SettingsViewProps) {
     if (!profile || !isAdmin) return;
     setSaving(true);
     setSaved(false);
-    const overTariff = Math.round(form.baseTariff * form.overLimitMultiplier);
     const payload: SystemSettings = {
       ...form,
-      overLimitTariff: overTariff,
       updatedBy: profile.displayName,
       updatedAt: new Date().toISOString(),
     };
@@ -59,7 +57,7 @@ export function SettingsView({ data }: SettingsViewProps) {
         profile,
         'SOZLAMALAR',
         'settings/config',
-        `Tarif: ${payload.baseTariff}/${payload.overLimitTariff} so‘m/m³, Ish vaqti: ${payload.workHoursEnabled ? 'Ha' : 'Yo‘q'}, Telegram: ${payload.telegramEnabled ? 'Ha' : 'Yo‘q'}`
+        `Ish vaqti: ${payload.workHoursEnabled ? 'Ha' : 'Yo‘q'}, Telegram: ${payload.telegramEnabled ? 'Ha' : 'Yo‘q'}`
       );
       await data.reloadSettingsAndLogs();
       setSaved(true);
@@ -128,46 +126,8 @@ export function SettingsView({ data }: SettingsViewProps) {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-4">
-          <div className="text-sm font-semibold text-slate-100">Tariflar va limitlar</div>
+          <div className="text-sm font-semibold text-slate-100">Dala nazorati</div>
           <div className="space-y-3 text-sm">
-            <label className="block space-y-1">
-              <span className="text-xs text-slate-400">Bazaviy tarif (so‘m/m³)</span>
-              <input
-                type="number"
-                disabled={!isAdmin}
-                value={form.baseTariff}
-                onChange={(e) => setForm({ ...form, baseTariff: Number(e.target.value) || 450 })}
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100 font-mono"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-xs text-slate-400">Limitdan oshganda koeffitsiyent</span>
-              <input
-                type="number"
-                step="0.1"
-                disabled={!isAdmin}
-                value={form.overLimitMultiplier}
-                onChange={(e) => setForm({ ...form, overLimitMultiplier: Number(e.target.value) || 1.5 })}
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100 font-mono"
-              />
-            </label>
-            <div className="text-xs text-slate-400">
-              Oshirilgan tarif:{' '}
-              <span className="font-mono text-sky-400 font-semibold">
-                {Math.round(form.baseTariff * form.overLimitMultiplier)} so‘m/m³
-              </span>
-            </div>
-            <label className="block space-y-1">
-              <span className="text-xs text-slate-400">Oylik KPI bonusi, eng yuqori summa (so‘m)</span>
-              <input
-                type="number"
-                min={0}
-                disabled={!isAdmin}
-                value={form.kpiBonusSum ?? 0}
-                onChange={(e) => setForm({ ...form, kpiBonusSum: Math.max(0, Number(e.target.value) || 0) })}
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100 font-mono"
-              />
-            </label>
             <label className="block space-y-1">
               <span className="text-xs text-slate-400">Geofence radiusi (metr)</span>
               <input
@@ -333,7 +293,7 @@ export function SettingsView({ data }: SettingsViewProps) {
         <div className="max-h-72 overflow-y-auto divide-y divide-[#1E293B]">
           {filteredLogs.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500">
-              Hali jurnal yozuvlari mavjud emas. Sozlamalar, to‘lovlar yoki avariyalar o‘zgarganda bu yerda qayd etiladi.
+              Hali jurnal yozuvlari mavjud emas. Sozlamalar yoki avariyalar o‘zgarganda bu yerda qayd etiladi.
             </div>
           ) : (
             filteredLogs.map((log) => (

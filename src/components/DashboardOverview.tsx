@@ -992,7 +992,6 @@ export function DashboardOverview({
       {passportFarmerId && (() => {
         const pf = data.farmers.find((f) => f.id === passportFarmerId);
         if (!pf) return null;
-        const pInv = data.invoices.find((i) => i.farmerId === pf.id) ?? null;
         const pActions = data.waterActions
           .filter((a) => a.farmerId === pf.id)
           .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -1003,7 +1002,6 @@ export function DashboardOverview({
         return (
           <FarmerPassportModal
             farmer={pf}
-            invoice={pInv}
             actions={pActions}
             latestPhoto={pPhoto}
             onClose={() => setPassportFarmerId('')}

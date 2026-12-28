@@ -1,24 +1,22 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
-import { formatCurrency, formatM3, formatUzTimestamp } from '../lib/geo';
-import type { BillingInvoice, Farmer } from '../types';
+import { formatM3, formatUzTimestamp } from '../lib/geo';
+import type { FarmerIrrigation } from '../lib/irrigation';
 
 interface ReportModalProps {
   title: string;
   summary: [string, string][];
-  farmers: Farmer[];
-  invoices: BillingInvoice[];
+  rows: FarmerIrrigation[];
   onClose: () => void;
 }
 
 /** White, printable summary; the browser's print dialog saves it as PDF. */
-export function ReportModal({ title, summary, farmers, invoices, onClose }: ReportModalProps) {
+export function ReportModal({ title, summary, rows, onClose }: ReportModalProps) {
   useEffect(() => {
     document.body.classList.add('printing-report');
     return () => document.body.classList.remove('printing-report');
   }, []);
-  const debt = new Map(invoices.map((i) => [i.farmerId, i.debtAmount]));
 
   return createPortal(
     <div className="fixed inset-0 z-[70] bg-black/80 p-4 overflow-y-auto print:static print:bg-white print:p-0">
@@ -59,19 +57,23 @@ export function ReportModal({ title, summary, farmers, invoices, onClose }: Repo
                 <th>Kontur</th>
                 <th>Massiv</th>
                 <th className="text-right">Sarf / limit, m³</th>
-                <th className="text-right">Qarz</th>
+                <th className="text-right">Necha marta</th>
+                <th className="text-right">Oxirgi suv</th>
               </tr>
             </thead>
             <tbody>
-              {farmers.map((f) => (
+              {rows.map(({ farmer: f, count, seasonM3, lastMs }) => (
                 <tr key={f.id} className="border-b border-slate-200">
                   <td className="py-1.5">{f.farmName}</td>
                   <td>{f.contourNumber}</td>
                   <td>{f.massif}</td>
                   <td className="text-right font-mono">
-                    {formatM3(f.usedM3)} / {formatM3(f.seasonalLimitM3)}
+                    {formatM3(seasonM3)} / {formatM3(f.seasonalLimitM3)}
                   </td>
-                  <td className="text-right font-mono">{formatCurrency(debt.get(f.id) ?? 0)}</td>
+                  <td className="text-right font-mono">{count}</td>
+                  <td className="text-right font-mono">
+                    {lastMs ? formatUzTimestamp(new Date(lastMs)).slice(0, 10) : '—'}
+                  </td>
                 </tr>
               ))}
             </tbody>

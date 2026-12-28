@@ -1,6 +1,5 @@
 import type {
   AuditLog,
-  BillingInvoice,
   Farmer,
   Hydropost,
   Incident,
@@ -11,7 +10,7 @@ import type {
   UserProfile,
   WaterAction,
 } from '../types';
-import { calculateTieredBilling, localDateIso } from './geo';
+import { localDateIso } from './geo';
 import { VERIFIED_FARMER_CONTOURS } from './paxtachiContours';
 import { DEFAULT_SETTINGS } from './seedService';
 
@@ -27,11 +26,68 @@ export interface LocalWorkspaceSnapshot {
   incidents: Incident[];
   waterActions: WaterAction[];
   photoProofs: PhotoProof[];
-  invoices: BillingInvoice[];
   notifications: NotificationMessage[];
   auditLogs: AuditLog[];
   schedules: IrrigationSchedule[];
   settings: SystemSettings;
+}
+
+/** Past irrigations for the sample farmers, matching their season readings and current state. */
+function buildSampleActions(farmers: Farmer[]): WaterAction[] {
+  const HOUR = 3_600_000;
+  const now = Date.now();
+  // Days since each finished irrigation
+  const finished: Record<string, number[]> = {
+    farm_bahrom_412: [58, 37, 16],
+    farm_jumanazar_208: [44, 21],
+    farm_azamat_115: [33, 13],
+    farm_shavkat_341: [61, 43, 25, 9],
+    farm_shoira_089: [40, 12],
+  };
+  const out: WaterAction[] = [];
+  for (const f of farmers) {
+    const add = (actionType: WaterAction['actionType'], at: number, volumeM3: number, seconds: number, reason: string) =>
+      out.push({
+        id: `act_sample_${f.id}_${at}`,
+        farmerId: f.id,
+        farmerName: f.name,
+        farmName: f.farmName,
+        contourNumber: f.contourNumber,
+        massif: f.massif,
+        operatorUid: f.assignedOperatorUid,
+        operatorName: f.assignedOperatorName,
+        tabletId: f.assignedTabletId,
+        actionType,
+        reason,
+        volumeM3: Math.round(volumeM3),
+        flowRateLps: actionType === 'open' ? 42 : 0,
+        durationSeconds: seconds,
+        hasPhoto: false,
+        lat: f.lat,
+        lng: f.lng,
+        gpsAccuracy: 4,
+        antiFraudFlag: 'verified',
+        syncedFromOffline: false,
+        createdAt: new Date(at).toISOString(),
+      });
+    const days = finished[f.id] ?? [];
+    const pausedSec = f.status === 'paused' ? (f.accumulatedSeconds ?? 0) : 0;
+    const before = f.usedM3 - (pausedSec ? f.todayUsedM3 : 0);
+    days.forEach((day, i) => {
+      const start = (before * i) / days.length;
+      const end = (before * (i + 1)) / days.length;
+      const seconds = Math.round(((end - start) * 1000) / 42);
+      const closeAt = now - day * 24 * HOUR;
+      add('open', closeAt - seconds * 1000, start, 0, 'Rejali sug‘orish');
+      add('close', closeAt, end, seconds, 'Sug‘orish tugadi');
+    });
+    if (f.status === 'open' && f.sessionStartMs) add('open', f.sessionStartMs, before, 0, f.lastReason ?? '');
+    if (pausedSec) {
+      add('open', now - HOUR - pausedSec * 1000, before, 0, 'Rejali sug‘orish');
+      add('pause', now - HOUR, f.usedM3, pausedSec, f.lastReason ?? '');
+    }
+  }
+  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 function buildInitialSnapshot(): LocalWorkspaceSnapshot {
@@ -210,7 +266,6 @@ function buildInitialSnapshot(): LocalWorkspaceSnapshot {
       lastReason: 'Rejali sug‘orish',
       lat: cBahrom.lat,
       lng: cBahrom.lng,
-      paidAmountSum: 8302500,
       createdAt: now,
       updatedAt: now,
     },
@@ -241,7 +296,6 @@ function buildInitialSnapshot(): LocalWorkspaceSnapshot {
       lastReason: 'Asosiy kanalda suv uzildi',
       lat: cJuma.lat,
       lng: cJuma.lng,
-      paidAmountSum: 4500000,
       createdAt: now,
       updatedAt: now,
     },
@@ -273,7 +327,6 @@ function buildInitialSnapshot(): LocalWorkspaceSnapshot {
       lastReason: 'Grafik bo‘yicha navbat',
       lat: cAzamat.lat,
       lng: cAzamat.lng,
-      paidAmountSum: 3069000,
       createdAt: now,
       updatedAt: now,
     },
@@ -304,7 +357,6 @@ function buildInitialSnapshot(): LocalWorkspaceSnapshot {
       lastReason: 'Limitdan oshgan',
       lat: cShavkat.lat,
       lng: cShavkat.lng,
-      paidAmountSum: 4500000,
       createdAt: now,
       updatedAt: now,
     },
@@ -335,38 +387,10 @@ function buildInitialSnapshot(): LocalWorkspaceSnapshot {
       lastReason: 'Sug‘orish tugadi',
       lat: cShoira.lat,
       lng: cShoira.lng,
-      paidAmountSum: 4095000,
       createdAt: now,
       updatedAt: now,
     },
   ];
-
-  const invoices: BillingInvoice[] = farmers.map((f) => {
-    const calc = calculateTieredBilling(f.usedM3, f.seasonalLimitM3, 450, 675);
-    const paid = Math.min(f.paidAmountSum ?? 0, calc.totalAmount);
-    const debt = Math.max(0, calc.totalAmount - paid);
-    return {
-      id: `inv_${f.id}`,
-      farmerId: f.id,
-      farmerName: f.name,
-      farmName: f.farmName,
-      massif: f.massif,
-      contourNumber: f.contourNumber,
-      periodLabel: 'Dekabr 2026',
-      volumeM3: f.usedM3,
-      limitM3: f.seasonalLimitM3,
-      overLimitM3: calc.overLimitM3,
-      baseTariff: 450,
-      overTariff: 675,
-      totalAmount: calc.totalAmount,
-      paidAmount: paid,
-      debtAmount: debt,
-      paymentMethod: f.id.includes('azamat') ? 'electronic' : f.id.includes('shoira') ? 'cash' : 'bank',
-      status: debt === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
-      createdAt: now,
-      updatedAt: now,
-    };
-  });
 
   const incidents: Incident[] = [
     {
@@ -491,9 +515,8 @@ function buildInitialSnapshot(): LocalWorkspaceSnapshot {
     operators,
     hydroposts,
     incidents,
-    waterActions: [],
+    waterActions: buildSampleActions(farmers),
     photoProofs: [],
-    invoices,
     notifications: [],
     auditLogs: [],
     schedules,
@@ -648,17 +671,6 @@ export function loadLocalWorkspace(): LocalWorkspaceSnapshot {
           })
         : [];
 
-      const upgradedInvoices = Array.isArray(parsed.invoices)
-        ? parsed.invoices.map((inv) => {
-            const verified = VERIFIED_FARMER_CONTOURS[inv.farmerId];
-            if (MASSIF_MIGRATION_MAP[inv.massif] || (verified && inv.massif !== verified.massif)) {
-              changed = true;
-              return { ...inv, massif: verified ? verified.massif : migrateMassif(inv.massif) };
-            }
-            return inv;
-          })
-        : [];
-
       const hasSchedules = Array.isArray(parsed.schedules);
       if (!hasSchedules) changed = true;
 
@@ -670,7 +682,6 @@ export function loadLocalWorkspace(): LocalWorkspaceSnapshot {
           operators: upgradedOperators,
           hydroposts: upgradedHydroposts,
           incidents: upgradedIncidents,
-          invoices: upgradedInvoices,
           schedules: hasSchedules ? parsed.schedules : [],
         };
         saveLocalWorkspace(upgraded);

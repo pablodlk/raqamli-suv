@@ -11,7 +11,6 @@ import { FarmersView } from './components/FarmersView';
 import { ScheduleView } from './components/ScheduleView';
 import { TabletsView } from './components/TabletsView';
 import { HydropostsView } from './components/HydropostsView';
-import { BillingView } from './components/BillingView';
 import { IncidentsView } from './components/IncidentsView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { SettingsView } from './components/SettingsView';
@@ -112,8 +111,6 @@ function MainApp() {
         return <TabletsView data={data} globalSearch={globalSearch} />;
       case 'hydroposts':
         return <HydropostsView data={data} />;
-      case 'billing':
-        return <BillingView data={data} />;
       case 'incidents':
         return <IncidentsView data={data} />;
       case 'photos':

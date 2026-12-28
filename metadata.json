@@ -1,6 +1,6 @@
 {
   "name": "Oqava va Sug'orish Suv Ta'minoti",
-  "description": "32 ta dala plansheti va markaziy dispatcherlik panelining yagona tungi (Dark Pro) suv nazorati, foto-isbot, GPS va billing ekotizimi.",
+  "description": "32 ta dala plansheti va markaziy dispatcherlik panelining yagona tungi (Dark Pro) suv nazorati, foto-isbot, GPS va sug‘orish hisobi ekotizimi.",
   "requestFramePermissions": ["camera", "geolocation", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

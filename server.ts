@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createAutomation,
-  updateInvoice,
   verifyActionLocation,
   type AutomationState,
   type TelegramResult,
@@ -146,7 +145,6 @@ interface ServerWorkspaceSnapshot {
   incidents: WorkspaceRecord[];
   waterActions: WorkspaceRecord[];
   photoProofs: WorkspaceRecord[];
-  invoices: WorkspaceRecord[];
   notifications: WorkspaceRecord[];
   auditLogs: WorkspaceRecord[];
   schedules: WorkspaceRecord[];
@@ -328,8 +326,6 @@ const COLLECTION_MAP: Record<string, keyof ServerWorkspaceSnapshot> = {
   incidents: 'incidents',
   waterActions: 'waterActions',
   photoProofs: 'photoProofs',
-  billingInvoices: 'invoices',
-  invoices: 'invoices',
   notifications: 'notifications',
   auditLogs: 'auditLogs',
   schedules: 'schedules',
@@ -338,6 +334,8 @@ const COLLECTION_MAP: Record<string, keyof ServerWorkspaceSnapshot> = {
 let accountsCache: StoredAccount[] = readJsonSafe<StoredAccount[]>(ACCOUNTS_FILE) ?? [];
 let workspaceCache: ServerWorkspaceSnapshot | null = readJsonSafe<ServerWorkspaceSnapshot>(WORKSPACE_FILE);
 
+// Payments go through the bank; drop the invoices older versions stored
+if (workspaceCache) delete (workspaceCache as { invoices?: unknown }).invoices;
 if (workspaceCache && !Array.isArray(workspaceCache.schedules)) {
   workspaceCache.schedules = [];
 }
@@ -390,6 +388,16 @@ function storePhotoFile(photo: WorkspaceRecord): WorkspaceRecord {
   fs.mkdirSync(PHOTOS_DIR, { recursive: true });
   fs.writeFileSync(photoPath(photo.id), Buffer.from(match[1], 'base64'));
   return { ...photo, dataUrl: `/api/photos/${photo.id}` };
+}
+
+/** Opening a closed field starts a new irrigation; resuming after a pause does not. */
+function countIrrigation(before: WorkspaceRecord, after: WorkspaceRecord, actions: WorkspaceRecord[]): void {
+  if (after.status !== 'open' || before.status === 'open' || before.status === 'paused') return;
+  const finished =
+    typeof before.irrigationCount === 'number'
+      ? before.irrigationCount
+      : actions.filter((a) => a.farmerId === after.id && a.actionType === 'close').length;
+  after.irrigationCount = finished + 1;
 }
 
 const MAX_PHOTOS = 2000;
@@ -656,7 +664,6 @@ async function start() {
       incidents: Array.isArray(snap.incidents) ? (snap.incidents as WorkspaceRecord[]) : [],
       waterActions: Array.isArray(snap.waterActions) ? (snap.waterActions as WorkspaceRecord[]) : [],
       photoProofs: Array.isArray(snap.photoProofs) ? (snap.photoProofs as WorkspaceRecord[]) : [],
-      invoices: Array.isArray(snap.invoices) ? (snap.invoices as WorkspaceRecord[]) : [],
       notifications: Array.isArray(snap.notifications) ? (snap.notifications as WorkspaceRecord[]) : [],
       auditLogs: Array.isArray(snap.auditLogs) ? (snap.auditLogs as WorkspaceRecord[]) : [],
       schedules: Array.isArray(snap.schedules) ? (snap.schedules as WorkspaceRecord[]) : [],
@@ -703,7 +710,6 @@ async function start() {
       incidents: [...workspaceCache.incidents],
       waterActions: [...workspaceCache.waterActions],
       photoProofs: [...workspaceCache.photoProofs],
-      invoices: [...workspaceCache.invoices],
       notifications: [...workspaceCache.notifications],
       auditLogs: [...workspaceCache.auditLogs],
       schedules: [...(workspaceCache.schedules ?? [])],
@@ -767,9 +773,6 @@ async function start() {
       } else {
         list.push(record);
       }
-      if (coll === 'farmers') {
-        next.invoices = updateInvoice(next.invoices, previous, record, next.settings);
-      }
       saveWorkspace(next);
       if (!previous) automation.onCreated(coll, record);
       res.json({ ok: true, version: next.version, updatedAt: next.updatedAt });
@@ -803,9 +806,7 @@ async function start() {
       }
       const previous = list[idx];
       list[idx] = { ...previous, ...safePatch, id };
-      if (coll === 'farmers') {
-        next.invoices = updateInvoice(next.invoices, previous, list[idx], next.settings);
-      }
+      if (coll === 'farmers') countIrrigation(previous, list[idx], next.waterActions);
       saveWorkspace(next);
       res.json({ ok: true, version: next.version, updatedAt: next.updatedAt });
       return;

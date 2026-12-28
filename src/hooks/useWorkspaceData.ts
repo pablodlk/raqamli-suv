@@ -27,7 +27,6 @@ import { usePolledJson } from './usePolledJson';
 import { flushOutbox, hasPendingOps, setOutboxOwner } from '../lib/outbox';
 import type {
   AuditLog,
-  BillingInvoice,
   Farmer,
   Hydropost,
   Incident,
@@ -47,7 +46,6 @@ export interface WorkspaceData {
   incidents: Incident[];
   waterActions: WaterAction[];
   photoProofs: PhotoProof[];
-  invoices: BillingInvoice[];
   notifications: NotificationMessage[];
   auditLogs: AuditLog[];
   schedules: IrrigationSchedule[];
@@ -65,7 +63,6 @@ export function useWorkspaceData(): WorkspaceData {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [waterActions, setWaterActions] = useState<WaterAction[]>([]);
   const [photoProofs, setPhotoProofs] = useState<PhotoProof[]>([]);
-  const [invoices, setInvoices] = useState<BillingInvoice[]>([]);
   const [notifications, setNotifications] = useState<NotificationMessage[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [schedules, setSchedules] = useState<IrrigationSchedule[]>([]);
@@ -84,7 +81,6 @@ export function useWorkspaceData(): WorkspaceData {
     setIncidents(snap.incidents);
     setWaterActions(snap.waterActions);
     setPhotoProofs(snap.photoProofs);
-    setInvoices(snap.invoices);
     setNotifications(snap.notifications);
     setAuditLogs(snap.auditLogs);
     setSchedules(snap.schedules ?? []);
@@ -308,22 +304,8 @@ export function useWorkspaceData(): WorkspaceData {
           onErr(OperationType.LIST, 'users')
         )
       );
-
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'billingInvoices'), limit(100)),
-          (snap) => {
-            const rows = snap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<BillingInvoice, 'id'>) }))
-              .sort((a, b) => b.debtAmount - a.debtAmount);
-            setInvoices(rows);
-          },
-          onErr(OperationType.LIST, 'billingInvoices')
-        )
-      );
     } else {
       setOperators([profile]);
-      setInvoices([]);
     }
 
     return () => {
@@ -370,7 +352,6 @@ export function useWorkspaceData(): WorkspaceData {
     incidents,
     waterActions,
     photoProofs,
-    invoices,
     notifications: ownNotifications,
     auditLogs,
     schedules,

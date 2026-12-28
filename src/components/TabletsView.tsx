@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { PAXTACHI_MASSIFS } from '../lib/crops';
 import { recordAuditLog, saveDocRecord } from '../lib/dataOps';
-import { formatM3, formatCurrency, formatUzTimestamp, localDateIso } from '../lib/geo';
+import { formatM3, formatUzTimestamp, localDateIso } from '../lib/geo';
 import {
   createManagedAccount,
   deleteManagedAccount,
@@ -109,11 +109,10 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
           photoPct,
           fraudCount,
           score,
-          bonus: score >= 70 ? Math.round(((data.settings.kpiBonusSum ?? 0) * score) / 100) : 0,
         };
       })
       .sort((a, b) => b.score - a.score);
-  }, [data.operators, data.farmers, data.waterActions, data.settings.kpiBonusSum]);
+  }, [data.operators, data.farmers, data.waterActions]);
 
   const sendNotification = async (
     target: UserProfile,
@@ -430,7 +429,6 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
                   <th className="py-2.5 px-4 font-medium text-right">Foto-isbot</th>
                   <th className="py-2.5 px-4 font-medium text-right">Ogohlantirish</th>
                   <th className="py-2.5 px-4 font-medium text-right">KPI ball</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Bonus</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1E293B]">
@@ -467,9 +465,6 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
                       >
                         {row.score}
                       </span>
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-200">
-                      {row.bonus > 0 ? formatCurrency(row.bonus) : '—'}
                     </td>
                   </tr>
                 ))}

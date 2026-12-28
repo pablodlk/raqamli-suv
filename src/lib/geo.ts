@@ -50,10 +50,6 @@ export function formatM3(value: number): string {
   return Math.round(value).toLocaleString('ru-RU').replace(/\s/g, ' ');
 }
 
-export function formatCurrency(value: number): string {
-  return `${Math.round(value).toLocaleString('ru-RU').replace(/\s/g, ' ')} so‘m`;
-}
-
 export function formatDuration(totalSeconds: number): string {
   const sec = Math.max(0, Math.floor(totalSeconds));
   const days = Math.floor(sec / 86400);
@@ -78,29 +74,4 @@ export function formatUzTimestamp(date: Date = new Date()): string {
   const hh = String(date.getHours()).padStart(2, '0');
   const min = String(date.getMinutes()).padStart(2, '0');
   return `${dd}.${mm}.${yyyy}, ${hh}:${min}`;
-}
-
-export function calculateTieredBilling(
-  volumeM3: number,
-  limitM3: number,
-  baseTariff = 450,
-  overTariff = 675
-): {
-  withinLimitM3: number;
-  overLimitM3: number;
-  baseAmount: number;
-  overAmount: number;
-  totalAmount: number;
-} {
-  const withinLimitM3 = Math.min(volumeM3, limitM3);
-  const overLimitM3 = Math.max(0, volumeM3 - limitM3);
-  const baseAmount = Math.round(withinLimitM3 * baseTariff);
-  const overAmount = Math.round(overLimitM3 * overTariff);
-  return {
-    withinLimitM3,
-    overLimitM3,
-    baseAmount,
-    overAmount,
-    totalAmount: baseAmount + overAmount,
-  };
 }

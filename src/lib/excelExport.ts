@@ -1,7 +1,6 @@
 import { localDateIso } from './geo';
 import * as XLSX from 'xlsx';
 import type {
-  BillingInvoice,
   Farmer,
   IrrigationSchedule,
   WaterAction,
@@ -14,7 +13,6 @@ function todayTag(): string {
 
 export function exportFullReportXlsx(params: {
   farmers: Farmer[];
-  invoices: BillingInvoice[];
   waterActions: WaterAction[];
   schedules: IrrigationSchedule[];
   filenamePrefix?: string;
@@ -44,29 +42,6 @@ export function exportFullReportXlsx(params: {
   }));
   const wsFarmers = XLSX.utils.json_to_sheet(farmersRows);
   XLSX.utils.book_append_sheet(wb, wsFarmers, 'Fermerlar');
-
-  const billingRows = params.invoices.map((i) => ({
-    'Hujjat №': i.id,
-    Fermer: i.farmerName,
-    'Xo‘jalik': i.farmName,
-    Kontur: i.contourNumber,
-    Massiv: i.massif,
-    Davr: i.periodLabel,
-    'Hajm (m³)': Math.round(i.volumeM3),
-    'Limit (m³)': Math.round(i.limitM3),
-    'Ortiqcha (m³)': Math.round(i.overLimitM3),
-    'Jami summa (so‘m)': Math.round(i.totalAmount),
-    'To‘langan (so‘m)': Math.round(i.paidAmount),
-    'Qarz (so‘m)': Math.round(i.debtAmount),
-    Holat:
-      i.status === 'paid'
-        ? 'To‘langan'
-        : i.status === 'partial'
-          ? 'Qisman'
-          : 'Qarzdor',
-  }));
-  const wsBilling = XLSX.utils.json_to_sheet(billingRows);
-  XLSX.utils.book_append_sheet(wb, wsBilling, 'Hisob-kitob');
 
   if (params.waterActions.length > 0) {
     const actionRows = params.waterActions.map((a) => ({
@@ -112,32 +87,6 @@ export function exportFullReportXlsx(params: {
   XLSX.writeFile(wb, name);
 }
 
-export function exportBillingXlsx(invoices: BillingInvoice[]): void {
-  const wb = XLSX.utils.book_new();
-  const rows = invoices.map((i) => ({
-    'Hujjat №': i.id,
-    Fermer: i.farmerName,
-    'Xo‘jalik': i.farmName,
-    Kontur: i.contourNumber,
-    Massiv: i.massif,
-    Davr: i.periodLabel,
-    'Hajm (m³)': Math.round(i.volumeM3),
-    'Ortiqcha (m³)': Math.round(i.overLimitM3),
-    'Jami summa (so‘m)': Math.round(i.totalAmount),
-    'To‘langan (so‘m)': Math.round(i.paidAmount),
-    'Qarz (so‘m)': Math.round(i.debtAmount),
-    Holat:
-      i.status === 'paid'
-        ? 'To‘langan'
-        : i.status === 'partial'
-          ? 'Qisman'
-          : 'Qarzdor',
-  }));
-  const ws = XLSX.utils.json_to_sheet(rows);
-  XLSX.utils.book_append_sheet(wb, ws, 'Hisob-kitob');
-  XLSX.writeFile(wb, `paxtachi-billing-${todayTag()}.xlsx`);
-}
-
 export function exportFarmersCsvUtf8(farmers: Farmer[]): void {
   const header = 'Fermer,Xo‘jalik,Kontur,Massiv,Maydon (ga),Ekinlar,Sarf (m3),Limit (m3),Holat\n';
   const body = farmers
@@ -174,6 +123,7 @@ export interface FieldExportRow {
   areaHa: number;
   crops: string;
   waterCount: number;
+  volumeM3: number;
   usedM3: number;
   m3PerHa: number;
   limitM3: number;
@@ -183,7 +133,21 @@ export interface FieldExportRow {
   lastDateLabel: string;
 }
 
-export function exportFieldsReportXlsx(rows: FieldExportRow[]): void {
+export interface IrrigationExportRow {
+  farmerName: string;
+  contourNumber: string;
+  startLabel: string;
+  endLabel: string;
+  volumeM3: number | null;
+  operatorName: string;
+  reason: string;
+}
+
+export function exportFieldsReportXlsx(
+  rows: FieldExportRow[],
+  irrigations: IrrigationExportRow[],
+  periodLabel: string
+): void {
   const wb = XLSX.utils.book_new();
   const dataRows = rows.map((r) => ({
     Kontur: r.contourNumber,
@@ -192,8 +156,10 @@ export function exportFieldsReportXlsx(rows: FieldExportRow[]): void {
     Massiv: r.massif,
     'Maydon (ga)': r.areaHa,
     Ekinlar: r.crops,
+    Davr: periodLabel,
     'Necha marta sug‘orildi': r.waterCount,
-    'Sarflangan (m³)': Math.round(r.usedM3),
+    'Davrda olgan suvi (m³)': Math.round(r.volumeM3),
+    'Mavsumiy sarf (m³)': Math.round(r.usedM3),
     'm³/ga': Math.round(r.m3PerHa),
     'Mavsumiy limit (m³)': Math.round(r.limitM3),
     'Limit (%)': r.limitPct,
@@ -202,6 +168,20 @@ export function exportFieldsReportXlsx(rows: FieldExportRow[]): void {
     'Oxirgi sug‘orish': r.lastDateLabel,
   }));
   const ws = XLSX.utils.json_to_sheet(dataRows);
-  XLSX.utils.book_append_sheet(wb, ws, 'Dalalar hisoboti');
-  XLSX.writeFile(wb, `paxtachi-dalalar-${todayTag()}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, ws, 'Fermerlar');
+  if (irrigations.length > 0) {
+    const list = XLSX.utils.json_to_sheet(
+      irrigations.map((i) => ({
+        Fermer: i.farmerName,
+        Kontur: i.contourNumber,
+        Boshlandi: i.startLabel,
+        Tugadi: i.endLabel,
+        'Suv (m³)': i.volumeM3 === null ? '' : Math.round(i.volumeM3),
+        Xodim: i.operatorName,
+        Sabab: i.reason,
+      }))
+    );
+    XLSX.utils.book_append_sheet(wb, list, 'Sug‘orishlar');
+  }
+  XLSX.writeFile(wb, `paxtachi-sugorish-${todayTag()}.xlsx`);
 }

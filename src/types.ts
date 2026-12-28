@@ -7,8 +7,6 @@ export type HydropostKind = 'auto_ultrasonic' | 'auto_radar' | 'mechanical';
 export type HydropostStatus = 'normal' | 'warning' | 'critical';
 export type IncidentKind = 'outage' | 'planned';
 export type IncidentStatus = 'in_progress' | 'monitored' | 'resolved';
-export type PaymentMethod = 'bank' | 'electronic' | 'cash';
-export type InvoiceStatus = 'paid' | 'partial' | 'unpaid';
 export type NotificationKind = 'task' | 'battery_reminder' | 'message' | 'alert';
 
 export type DashboardSection =
@@ -18,7 +16,6 @@ export type DashboardSection =
   | 'schedule'
   | 'tablets'
   | 'hydroposts'
-  | 'billing'
   | 'incidents'
   | 'photos'
   | 'analytics'
@@ -84,7 +81,8 @@ export interface Farmer {
   lastReason?: string;
   lat: number;
   lng: number;
-  paidAmountSum?: number;
+  /** Kept by the server: irrigations started this season. */
+  irrigationCount?: number;
   telegramChatId?: string;
   createdAt: string;
   updatedAt: string;
@@ -179,29 +177,8 @@ export interface Incident {
   updatedAt: string;
 }
 
-export interface BillingInvoice {
-  id: string;
-  farmerId: string;
-  farmerName: string;
-  farmName: string;
-  massif: string;
-  contourNumber: string;
-  periodLabel: string;
-  volumeM3: number;
-  limitM3: number;
-  overLimitM3: number;
-  baseTariff: number;
-  overTariff: number;
-  totalAmount: number;
-  paidAmount: number;
-  debtAmount: number;
-  paymentMethod: PaymentMethod;
-  status: InvoiceStatus;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface SystemSettings {
+  // The three tariff fields are unused; the Firestore rules still require them
   baseTariff: number;
   overLimitMultiplier: number;
   overLimitTariff: number;
@@ -225,7 +202,6 @@ export interface SystemSettings {
   reportDaily?: boolean;
   reportWeekly?: boolean;
   reportTime?: string;
-  kpiBonusSum?: number;
   updatedBy?: string;
   updatedAt: string;
 }

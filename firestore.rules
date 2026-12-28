@@ -1,0 +1,528 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Core Helpers ──────────────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn();
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'jemchug1701@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isDispatcherOrAdmin() {
+      return isAdmin() || (
+        isVerified()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'dispatcher']
+      );
+    }
+
+    function operatorMassif() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.assignedMassif;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isFiniteNum(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    // ── Entity Validation Blueprints ──────────────────────────────────────────
+    function isValidAdminRecord(d) {
+      return d.keys().hasAll(['uid', 'grantedAt'])
+        && d.keys().hasOnly(['uid', 'grantedAt'])
+        && isValidId(d.uid)
+        && isNonEmptyStr(d.grantedAt, 64);
+    }
+
+    function isValidUserProfile(d) {
+      return d.keys().hasAll(['uid', 'displayName', 'role', 'tabletId', 'assignedMassif', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'uid', 'displayName', 'role', 'tabletId', 'assignedMassif',
+          'batteryPercent', 'isOnline', 'networkType', 'lastLat', 'lastLng',
+          'gpsAccuracy', 'todayActionsCount', 'assignedFarmersCount',
+          'lastSyncAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.uid)
+        && isNonEmptyStr(d.displayName, 100)
+        && d.role in ['admin', 'dispatcher', 'operator']
+        && isNonEmptyStr(d.tabletId, 40)
+        && isNonEmptyStr(d.assignedMassif, 80)
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64)
+        && (!('batteryPercent' in d) || isFiniteNum(d.batteryPercent, 0, 100))
+        && (!('isOnline' in d) || d.isOnline is bool)
+        && (!('networkType' in d) || isOptStr(d.networkType, 20))
+        && (!('lastLat' in d) || isFiniteNum(d.lastLat, -90, 90))
+        && (!('lastLng' in d) || isFiniteNum(d.lastLng, -180, 180))
+        && (!('gpsAccuracy' in d) || isFiniteNum(d.gpsAccuracy, 0, 10000))
+        && (!('todayActionsCount' in d) || isFiniteNum(d.todayActionsCount, 0, 10000))
+        && (!('assignedFarmersCount' in d) || isFiniteNum(d.assignedFarmersCount, 0, 5000))
+        && (!('lastSyncAt' in d) || isOptStr(d.lastSyncAt, 64));
+    }
+
+    function isValidUserPrivate(d) {
+      return d.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt'])
+        && isValidId(d.uid)
+        && isNonEmptyStr(d.email, 160)
+        && (!('phone' in d) || isOptStr(d.phone, 32))
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidFarmer(d) {
+      return d.keys().hasAll([
+          'name', 'farmName', 'contourNumber', 'massif', 'areaHa', 'cropType',
+          'assignedOperatorUid', 'assignedOperatorName', 'assignedTabletId',
+          'seasonalLimitM3', 'usedM3', 'todayUsedM3', 'flowRateLps', 'status',
+          'lat', 'lng', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'name', 'farmName', 'contourNumber', 'massif', 'areaHa', 'cropType',
+          'cropPlots', 'polygonPoints',
+          'hydropostId', 'assignedOperatorUid', 'assignedOperatorName', 'assignedTabletId',
+          'seasonalLimitM3', 'usedM3', 'todayUsedM3', 'flowRateLps', 'status',
+          'sessionStartMs', 'accumulatedSeconds', 'plannedDurationDays', 'plannedEndMs', 'lastReason',
+          'lat', 'lng', 'paidAmountSum', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 120)
+        && isNonEmptyStr(d.farmName, 140)
+        && isNonEmptyStr(d.contourNumber, 40)
+        && isNonEmptyStr(d.massif, 80)
+        && isFiniteNum(d.areaHa, 0, 100000)
+        && isNonEmptyStr(d.cropType, 60)
+        && (!('cropPlots' in d) || (d.cropPlots is list && d.cropPlots.size() <= 10))
+        && (!('polygonPoints' in d) || (d.polygonPoints is list && d.polygonPoints.size() <= 50))
+        && (!('hydropostId' in d) || isOptStr(d.hydropostId, 128))
+        && isNonEmptyStr(d.assignedOperatorUid, 128)
+        && isNonEmptyStr(d.assignedOperatorName, 100)
+        && isNonEmptyStr(d.assignedTabletId, 40)
+        && isFiniteNum(d.seasonalLimitM3, 0, 50000000)
+        && isFiniteNum(d.usedM3, 0, 100000000)
+        && isFiniteNum(d.todayUsedM3, 0, 10000000)
+        && isFiniteNum(d.flowRateLps, 0, 100000)
+        && d.status in ['open', 'paused', 'closed', 'over_limit']
+        && (!('sessionStartMs' in d) || isFiniteNum(d.sessionStartMs, 0, 9999999999999))
+        && (!('accumulatedSeconds' in d) || isFiniteNum(d.accumulatedSeconds, 0, 100000000))
+        && (!('plannedDurationDays' in d) || isFiniteNum(d.plannedDurationDays, 0, 365))
+        && (!('plannedEndMs' in d) || isFiniteNum(d.plannedEndMs, 0, 9999999999999))
+        && (!('lastReason' in d) || isOptStr(d.lastReason, 240))
+        && isFiniteNum(d.lat, -90, 90)
+        && isFiniteNum(d.lng, -180, 180)
+        && (!('paidAmountSum' in d) || isFiniteNum(d.paidAmountSum, 0, 999999999999))
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidWaterAction(d) {
+      return d.keys().hasAll([
+          'farmerId', 'farmerName', 'farmName', 'contourNumber', 'massif',
+          'operatorUid', 'operatorName', 'tabletId', 'actionType', 'reason',
+          'volumeM3', 'flowRateLps', 'durationSeconds', 'hasPhoto',
+          'lat', 'lng', 'gpsAccuracy', 'antiFraudFlag', 'syncedFromOffline', 'createdAt'
+        ])
+        && d.keys().hasOnly([
+          'farmerId', 'farmerName', 'farmName', 'contourNumber', 'massif',
+          'operatorUid', 'operatorName', 'tabletId', 'actionType', 'reason',
+          'volumeM3', 'flowRateLps', 'durationSeconds', 'plannedDurationDays', 'hasPhoto', 'photoProofId',
+          'lat', 'lng', 'gpsAccuracy', 'antiFraudFlag', 'distanceFromContourM',
+          'syncedFromOffline', 'createdAt'
+        ])
+        && isValidId(d.farmerId)
+        && isNonEmptyStr(d.farmerName, 120)
+        && isNonEmptyStr(d.farmName, 140)
+        && isNonEmptyStr(d.contourNumber, 40)
+        && isNonEmptyStr(d.massif, 80)
+        && isValidId(d.operatorUid)
+        && isNonEmptyStr(d.operatorName, 100)
+        && isNonEmptyStr(d.tabletId, 40)
+        && d.actionType in ['open', 'pause', 'close']
+        && d.reason is string && d.reason.size() >= 2 && d.reason.size() <= 300
+        && isFiniteNum(d.volumeM3, 0, 100000000)
+        && isFiniteNum(d.flowRateLps, 0, 100000)
+        && isFiniteNum(d.durationSeconds, 0, 100000000)
+        && (!('plannedDurationDays' in d) || isFiniteNum(d.plannedDurationDays, 0, 365))
+        && d.hasPhoto is bool
+        && (!('photoProofId' in d) || isOptStr(d.photoProofId, 128))
+        && isFiniteNum(d.lat, -90, 90)
+        && isFiniteNum(d.lng, -180, 180)
+        && isFiniteNum(d.gpsAccuracy, 0, 10000)
+        && d.antiFraudFlag in ['verified', 'out_of_range', 'time_restricted', 'low_accuracy']
+        && (!('distanceFromContourM' in d) || isFiniteNum(d.distanceFromContourM, 0, 10000000))
+        && d.syncedFromOffline is bool
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    function isValidPhotoProof(d) {
+      return d.keys().hasAll([
+          'actionId', 'farmerId', 'farmerName', 'operatorUid', 'operatorName',
+          'tabletId', 'massif', 'actionType', 'reason', 'lat', 'lng',
+          'gpsAccuracy', 'dataUrl', 'capturedAtLabel', 'createdAt'
+        ])
+        && d.keys().hasOnly([
+          'actionId', 'farmerId', 'farmerName', 'operatorUid', 'operatorName',
+          'tabletId', 'massif', 'actionType', 'reason', 'lat', 'lng',
+          'gpsAccuracy', 'dataUrl', 'capturedAtLabel', 'createdAt'
+        ])
+        && isValidId(d.actionId)
+        && isValidId(d.farmerId)
+        && isNonEmptyStr(d.farmerName, 120)
+        && isValidId(d.operatorUid)
+        && isNonEmptyStr(d.operatorName, 100)
+        && isNonEmptyStr(d.tabletId, 40)
+        && isNonEmptyStr(d.massif, 80)
+        && d.actionType in ['open', 'pause', 'close']
+        && d.reason is string && d.reason.size() >= 2 && d.reason.size() <= 300
+        && isFiniteNum(d.lat, -90, 90)
+        && isFiniteNum(d.lng, -180, 180)
+        && isFiniteNum(d.gpsAccuracy, 0, 10000)
+        && d.dataUrl is string && d.dataUrl.size() >= 20 && d.dataUrl.size() <= 220000
+        && d.dataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        && isNonEmptyStr(d.capturedAtLabel, 64)
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    function isValidHydropost(d) {
+      return d.keys().hasAll([
+          'name', 'code', 'kind', 'massif', 'flowRateLps', 'maxFlowRateLps',
+          'waterLevelCm', 'pressureBar', 'gateOpenPercent', 'status', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'name', 'code', 'parentPostId', 'kind', 'massif', 'flowRateLps',
+          'maxFlowRateLps', 'waterLevelCm', 'pressureBar', 'gateOpenPercent',
+          'status', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 120)
+        && isNonEmptyStr(d.code, 32)
+        && (!('parentPostId' in d) || isOptStr(d.parentPostId, 128))
+        && d.kind in ['auto_ultrasonic', 'auto_radar', 'mechanical']
+        && isNonEmptyStr(d.massif, 80)
+        && isFiniteNum(d.flowRateLps, 0, 100000)
+        && isFiniteNum(d.maxFlowRateLps, 1, 100000)
+        && isFiniteNum(d.waterLevelCm, 0, 2000)
+        && isFiniteNum(d.pressureBar, 0, 50)
+        && isFiniteNum(d.gateOpenPercent, 0, 100)
+        && d.status in ['normal', 'warning', 'critical']
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidIncident(d) {
+      return d.keys().hasAll([
+          'code', 'locationLabel', 'massif', 'kind', 'reason',
+          'responsibleName', 'tabletId', 'status', 'savedVolumeM3',
+          'startedLabel', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'code', 'locationLabel', 'massif', 'kind', 'reason',
+          'responsibleUid', 'responsibleName', 'tabletId', 'status',
+          'savedVolumeM3', 'startedLabel', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.code, 32)
+        && isNonEmptyStr(d.locationLabel, 140)
+        && isNonEmptyStr(d.massif, 80)
+        && d.kind in ['outage', 'planned']
+        && d.reason is string && d.reason.size() >= 2 && d.reason.size() <= 280
+        && (!('responsibleUid' in d) || isOptStr(d.responsibleUid, 128))
+        && isNonEmptyStr(d.responsibleName, 100)
+        && isNonEmptyStr(d.tabletId, 40)
+        && d.status in ['in_progress', 'monitored', 'resolved']
+        && isFiniteNum(d.savedVolumeM3, 0, 100000000)
+        && isNonEmptyStr(d.startedLabel, 60)
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidBillingInvoice(d) {
+      return d.keys().hasAll([
+          'farmerId', 'farmerName', 'farmName', 'massif', 'contourNumber',
+          'periodLabel', 'volumeM3', 'limitM3', 'overLimitM3', 'baseTariff',
+          'overTariff', 'totalAmount', 'paidAmount', 'debtAmount',
+          'paymentMethod', 'status', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'farmerId', 'farmerName', 'farmName', 'massif', 'contourNumber',
+          'periodLabel', 'volumeM3', 'limitM3', 'overLimitM3', 'baseTariff',
+          'overTariff', 'totalAmount', 'paidAmount', 'debtAmount',
+          'paymentMethod', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.farmerId)
+        && isNonEmptyStr(d.farmerName, 120)
+        && isNonEmptyStr(d.farmName, 140)
+        && isNonEmptyStr(d.massif, 80)
+        && isNonEmptyStr(d.contourNumber, 40)
+        && isNonEmptyStr(d.periodLabel, 40)
+        && isFiniteNum(d.volumeM3, 0, 100000000)
+        && isFiniteNum(d.limitM3, 0, 100000000)
+        && isFiniteNum(d.overLimitM3, 0, 100000000)
+        && isFiniteNum(d.baseTariff, 1, 1000000)
+        && isFiniteNum(d.overTariff, 1, 2000000)
+        && isFiniteNum(d.totalAmount, 0, 999999999999)
+        && isFiniteNum(d.paidAmount, 0, 999999999999)
+        && isFiniteNum(d.debtAmount, 0, 999999999999)
+        && d.paymentMethod in ['bank', 'electronic', 'cash']
+        && d.status in ['paid', 'partial', 'unpaid']
+        && isNonEmptyStr(d.createdAt, 64)
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidSettings(d) {
+      return d.keys().hasAll([
+          'baseTariff', 'overLimitMultiplier', 'overLimitTariff',
+          'defaultSeasonalLimitM3', 'warningPercentThreshold',
+          'blockGallery', 'requireGpsStamp', 'offlineSyncEnabled',
+          'workHoursEnabled', 'deviceBindingEnabled', 'geofenceMaxMeters',
+          'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'baseTariff', 'overLimitMultiplier', 'overLimitTariff',
+          'defaultSeasonalLimitM3', 'warningPercentThreshold',
+          'blockGallery', 'requireGpsStamp', 'offlineSyncEnabled',
+          'workHoursEnabled', 'workHoursStart', 'workHoursEnd',
+          'deviceBindingEnabled', 'geofenceMaxMeters', 'telegramEnabled',
+          'telegramGroupId', 'notifyOutage', 'notifyLowBattery',
+          'notifyLimit90', 'notifyNewPhoto', 'updatedBy', 'updatedAt'
+        ])
+        && isFiniteNum(d.baseTariff, 1, 1000000)
+        && isFiniteNum(d.overLimitMultiplier, 1, 10)
+        && isFiniteNum(d.overLimitTariff, 1, 10000000)
+        && isFiniteNum(d.defaultSeasonalLimitM3, 100, 50000000)
+        && isFiniteNum(d.warningPercentThreshold, 10, 100)
+        && d.blockGallery is bool
+        && d.requireGpsStamp is bool
+        && d.offlineSyncEnabled is bool
+        && d.workHoursEnabled is bool
+        && (!('workHoursStart' in d) || isOptStr(d.workHoursStart, 10))
+        && (!('workHoursEnd' in d) || isOptStr(d.workHoursEnd, 10))
+        && d.deviceBindingEnabled is bool
+        && isFiniteNum(d.geofenceMaxMeters, 10, 50000)
+        && (!('telegramEnabled' in d) || d.telegramEnabled is bool)
+        && (!('telegramGroupId' in d) || isOptStr(d.telegramGroupId, 64))
+        && (!('notifyOutage' in d) || d.notifyOutage is bool)
+        && (!('notifyLowBattery' in d) || d.notifyLowBattery is bool)
+        && (!('notifyLimit90' in d) || d.notifyLimit90 is bool)
+        && (!('notifyNewPhoto' in d) || d.notifyNewPhoto is bool)
+        && (!('updatedBy' in d) || isOptStr(d.updatedBy, 120))
+        && isNonEmptyStr(d.updatedAt, 64);
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['actorUid', 'actorName', 'action', 'target', 'summary', 'createdAt'])
+        && d.keys().hasOnly(['actorUid', 'actorName', 'action', 'target', 'summary', 'createdAt'])
+        && isValidId(d.actorUid)
+        && isNonEmptyStr(d.actorName, 100)
+        && isNonEmptyStr(d.action, 80)
+        && isNonEmptyStr(d.target, 120)
+        && isNonEmptyStr(d.summary, 300)
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    function isValidNotification(d) {
+      return d.keys().hasAll(['targetUid', 'targetTabletId', 'senderUid', 'senderName', 'kind', 'body', 'read', 'createdAt'])
+        && d.keys().hasOnly(['targetUid', 'targetTabletId', 'senderUid', 'senderName', 'kind', 'body', 'read', 'createdAt'])
+        && isValidId(d.targetUid)
+        && isNonEmptyStr(d.targetTabletId, 40)
+        && isValidId(d.senderUid)
+        && isNonEmptyStr(d.senderName, 100)
+        && d.kind in ['task', 'battery_reminder', 'message', 'alert']
+        && isNonEmptyStr(d.body, 400)
+        && d.read is bool
+        && isNonEmptyStr(d.createdAt, 64);
+    }
+
+    // ── Collection Rules ──────────────────────────────────────────────────────
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminRecord(incoming());
+      allow update: if false;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isDispatcherOrAdmin());
+      allow list: if isDispatcherOrAdmin() || (isVerified() && existing().uid == request.auth.uid);
+      allow create: if isValidId(userId) && isVerified() && isValidUserProfile(incoming()) && (
+        (isAdmin() && incoming().uid == userId) ||
+        (request.auth.uid == userId && incoming().uid == userId && incoming().role == 'operator')
+      );
+      allow update: if isValidId(userId) && isVerified() && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'batteryPercent', 'isOnline', 'networkType',
+            'lastLat', 'lastLng', 'gpsAccuracy', 'todayActionsCount',
+            'lastSyncAt', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin())
+          && isValidUserPrivate(incoming()) && incoming().uid == userId;
+        allow update: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin())
+          && isValidUserPrivate(incoming()) && incoming().uid == existing().uid;
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /farmers/{farmerId} {
+      allow get: if isValidId(farmerId) && (
+        isDispatcherOrAdmin() || (isVerified() && existing().assignedOperatorUid == request.auth.uid)
+      );
+      allow list: if isDispatcherOrAdmin() || (isVerified() && existing().assignedOperatorUid == request.auth.uid);
+      allow create: if isValidId(farmerId) && isDispatcherOrAdmin() && isValidFarmer(incoming());
+      allow update: if isValidId(farmerId) && isVerified() && isValidFarmer(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          isDispatcherOrAdmin() ||
+          (existing().assignedOperatorUid == request.auth.uid
+            && incoming().assignedOperatorUid == existing().assignedOperatorUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'usedM3', 'todayUsedM3', 'flowRateLps', 'cropType', 'cropPlots',
+              'sessionStartMs', 'accumulatedSeconds', 'plannedDurationDays', 'plannedEndMs', 'lastReason', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(farmerId) && isAdmin();
+    }
+
+    match /waterActions/{actionId} {
+      allow get: if isValidId(actionId) && (
+        isDispatcherOrAdmin() || (isVerified() && existing().operatorUid == request.auth.uid)
+      );
+      allow list: if isDispatcherOrAdmin() || (isVerified() && existing().operatorUid == request.auth.uid);
+      allow create: if isValidId(actionId) && isVerified() && isValidWaterAction(incoming())
+        && exists(/databases/$(database)/documents/farmers/$(incoming().farmerId))
+        && (isAdmin() || incoming().operatorUid == request.auth.uid);
+      allow update: if false;
+      allow delete: if isValidId(actionId) && isAdmin();
+    }
+
+    match /photoProofs/{proofId} {
+      allow get: if isValidId(proofId) && (
+        isDispatcherOrAdmin() || (isVerified() && existing().operatorUid == request.auth.uid)
+      );
+      allow list: if isDispatcherOrAdmin() || (isVerified() && existing().operatorUid == request.auth.uid);
+      allow create: if isValidId(proofId) && isVerified() && isValidPhotoProof(incoming())
+        && exists(/databases/$(database)/documents/farmers/$(incoming().farmerId))
+        && (isAdmin() || incoming().operatorUid == request.auth.uid);
+      allow update: if false;
+      allow delete: if isValidId(proofId) && isAdmin();
+    }
+
+    match /hydroposts/{postId} {
+      allow get: if isValidId(postId) && isVerified();
+      allow list: if isDispatcherOrAdmin() || (isVerified() && existing().massif == operatorMassif());
+      allow create: if isValidId(postId) && isDispatcherOrAdmin() && isValidHydropost(incoming());
+      allow update: if isValidId(postId) && isDispatcherOrAdmin() && isValidHydropost(incoming());
+      allow delete: if isValidId(postId) && isAdmin();
+    }
+
+    match /incidents/{incidentId} {
+      allow get: if isValidId(incidentId) && (
+        isDispatcherOrAdmin() || (isVerified() && existing().massif == operatorMassif())
+      );
+      allow list: if isDispatcherOrAdmin() || (isVerified() && existing().massif == operatorMassif());
+      allow create: if isValidId(incidentId) && isVerified() && isValidIncident(incoming())
+        && (
+          isDispatcherOrAdmin() ||
+          ('responsibleUid' in incoming() && incoming().responsibleUid == request.auth.uid)
+        );
+      allow update: if isValidId(incidentId) && isVerified() && isValidIncident(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          isDispatcherOrAdmin() ||
+          (existing().status != 'resolved' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'savedVolumeM3', 'reason', 'updatedAt']))
+        );
+      allow delete: if isValidId(incidentId) && isAdmin();
+    }
+
+    match /billingInvoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isDispatcherOrAdmin();
+      allow list: if isDispatcherOrAdmin();
+      allow create: if isValidId(invoiceId) && isDispatcherOrAdmin() && isValidBillingInvoice(incoming());
+      allow update: if isValidId(invoiceId) && isDispatcherOrAdmin() && isValidBillingInvoice(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(invoiceId) && isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isVerified();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isAdmin() && isValidSettings(incoming());
+      allow update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming());
+      allow delete: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isDispatcherOrAdmin() && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (
+        isDispatcherOrAdmin() || (isVerified() && existing().targetUid == request.auth.uid)
+      );
+      allow list: if isDispatcherOrAdmin() || (isVerified() && existing().targetUid == request.auth.uid);
+      allow create: if isValidId(notifId) && isDispatcherOrAdmin() && isValidNotification(incoming())
+        && incoming().senderUid == request.auth.uid;
+      allow update: if isValidId(notifId) && isVerified() && isValidNotification(incoming())
+        && incoming().senderUid == existing().senderUid
+        && incoming().targetUid == existing().targetUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isDispatcherOrAdmin() ||
+          (existing().targetUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+        );
+      allow delete: if isValidId(notifId) && isAdmin();
+    }
+  }
+}

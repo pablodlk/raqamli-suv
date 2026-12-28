@@ -1,0 +1,306 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator UID registry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII profile for dispatchers, admins, and 32 field tablet operators.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "dispatcher", "operator"] },
+        "tabletId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "assignedMassif": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "batteryPercent": { "type": "number" },
+        "isOnline": { "type": "boolean" },
+        "networkType": { "type": "string", "maxLength": 20 },
+        "lastLat": { "type": "number" },
+        "lastLng": { "type": "number" },
+        "gpsAccuracy": { "type": "number" },
+        "todayActionsCount": { "type": "number" },
+        "assignedFarmersCount": { "type": "number" },
+        "lastSyncAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "tabletId", "assignedMassif", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document containing email and phone for a user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Farmer": {
+      "title": "Farmer",
+      "description": "Farmer farm entity with contour, water limit, flow meter, and operator assignment.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "farmName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "contourNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "massif": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "areaHa": { "type": "number" },
+        "cropType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "hydropostId": { "type": "string", "maxLength": 128 },
+        "assignedOperatorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assignedOperatorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "assignedTabletId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "seasonalLimitM3": { "type": "number" },
+        "usedM3": { "type": "number" },
+        "todayUsedM3": { "type": "number" },
+        "flowRateLps": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "paused", "closed", "over_limit"] },
+        "sessionStartMs": { "type": "number" },
+        "accumulatedSeconds": { "type": "number" },
+        "lastReason": { "type": "string", "maxLength": 240 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "paidAmountSum": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name", "farmName", "contourNumber", "massif", "areaHa", "cropType",
+        "assignedOperatorUid", "assignedOperatorName", "assignedTabletId",
+        "seasonalLimitM3", "usedM3", "todayUsedM3", "flowRateLps", "status",
+        "lat", "lng", "createdAt", "updatedAt"
+      ]
+    },
+    "WaterAction": {
+      "title": "WaterAction",
+      "description": "Immutable water open/pause/close event logged from field tablets.",
+      "type": "object",
+      "properties": {
+        "farmerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "farmName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "contourNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "massif": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "operatorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operatorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "tabletId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "actionType": { "type": "string", "enum": ["open", "pause", "close"] },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "volumeM3": { "type": "number" },
+        "flowRateLps": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "hasPhoto": { "type": "boolean" },
+        "photoProofId": { "type": "string", "maxLength": 128 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "gpsAccuracy": { "type": "number" },
+        "antiFraudFlag": { "type": "string", "enum": ["verified", "out_of_range", "time_restricted", "low_accuracy"] },
+        "distanceFromContourM": { "type": "number" },
+        "syncedFromOffline": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "farmerId", "farmerName", "farmName", "contourNumber", "massif",
+        "operatorUid", "operatorName", "tabletId", "actionType", "reason",
+        "volumeM3", "flowRateLps", "durationSeconds", "hasPhoto",
+        "lat", "lng", "gpsAccuracy", "antiFraudFlag", "syncedFromOffline", "createdAt"
+      ]
+    },
+    "PhotoProof": {
+      "title": "PhotoProof",
+      "description": "Compressed live camera photo with embedded GPS and timestamp metadata.",
+      "type": "object",
+      "properties": {
+        "actionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "operatorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operatorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "tabletId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "massif": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actionType": { "type": "string", "enum": ["open", "pause", "close"] },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "gpsAccuracy": { "type": "number" },
+        "dataUrl": { "type": "string", "minLength": 20, "maxLength": 220000 },
+        "capturedAtLabel": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "actionId", "farmerId", "farmerName", "operatorUid", "operatorName",
+        "tabletId", "massif", "actionType", "reason", "lat", "lng",
+        "gpsAccuracy", "dataUrl", "capturedAtLabel", "createdAt"
+      ]
+    },
+    "Hydropost": {
+      "title": "Hydropost",
+      "description": "Canal telemetry post and sluice gate status.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "parentPostId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["auto_ultrasonic", "auto_radar", "mechanical"] },
+        "massif": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "flowRateLps": { "type": "number" },
+        "maxFlowRateLps": { "type": "number" },
+        "waterLevelCm": { "type": "number" },
+        "pressureBar": { "type": "number" },
+        "gateOpenPercent": { "type": "number" },
+        "status": { "type": "string", "enum": ["normal", "warning", "critical"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name", "code", "kind", "massif", "flowRateLps", "maxFlowRateLps",
+        "waterLevelCm", "pressureBar", "gateOpenPercent", "status", "updatedAt"
+      ]
+    },
+    "Incident": {
+      "title": "Incident",
+      "description": "Emergency outage or planned maintenance record.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "locationLabel": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "massif": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kind": { "type": "string", "enum": ["outage", "planned"] },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 280 },
+        "responsibleUid": { "type": "string", "maxLength": 128 },
+        "responsibleName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "tabletId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["in_progress", "monitored", "resolved"] },
+        "savedVolumeM3": { "type": "number" },
+        "startedLabel": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code", "locationLabel", "massif", "kind", "reason",
+        "responsibleName", "tabletId", "status", "savedVolumeM3",
+        "startedLabel", "createdAt", "updatedAt"
+      ]
+    },
+    "BillingInvoice": {
+      "title": "BillingInvoice",
+      "description": "Farmer monthly water billing invoice with 450/675 UZS tiered formula.",
+      "type": "object",
+      "properties": {
+        "farmerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "farmName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "massif": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "contourNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "periodLabel": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "volumeM3": { "type": "number" },
+        "limitM3": { "type": "number" },
+        "overLimitM3": { "type": "number" },
+        "baseTariff": { "type": "number" },
+        "overTariff": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "debtAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["bank", "electronic", "cash"] },
+        "status": { "type": "string", "enum": ["paid", "partial", "unpaid"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "farmerId", "farmerName", "farmName", "massif", "contourNumber",
+        "periodLabel", "volumeM3", "limitM3", "overLimitM3", "baseTariff",
+        "overTariff", "totalAmount", "paidAmount", "debtAmount",
+        "paymentMethod", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global tariff, tablet security, and notification settings.",
+      "type": "object",
+      "properties": {
+        "baseTariff": { "type": "number" },
+        "overLimitMultiplier": { "type": "number" },
+        "overLimitTariff": { "type": "number" },
+        "defaultSeasonalLimitM3": { "type": "number" },
+        "warningPercentThreshold": { "type": "number" },
+        "blockGallery": { "type": "boolean" },
+        "requireGpsStamp": { "type": "boolean" },
+        "offlineSyncEnabled": { "type": "boolean" },
+        "workHoursEnabled": { "type": "boolean" },
+        "workHoursStart": { "type": "string", "maxLength": 10 },
+        "workHoursEnd": { "type": "string", "maxLength": 10 },
+        "deviceBindingEnabled": { "type": "boolean" },
+        "geofenceMaxMeters": { "type": "number" },
+        "telegramEnabled": { "type": "boolean" },
+        "telegramGroupId": { "type": "string", "maxLength": 64 },
+        "notifyOutage": { "type": "boolean" },
+        "notifyLowBattery": { "type": "boolean" },
+        "notifyLimit90": { "type": "boolean" },
+        "notifyNewPhoto": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "baseTariff", "overLimitMultiplier", "overLimitTariff",
+        "defaultSeasonalLimitM3", "warningPercentThreshold",
+        "blockGallery", "requireGpsStamp", "offlineSyncEnabled",
+        "workHoursEnabled", "deviceBindingEnabled", "geofenceMaxMeters",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative change log.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "action", "target", "summary", "createdAt"]
+    },
+    "NotificationMessage": {
+      "title": "NotificationMessage",
+      "description": "Dispatcher messages and battery reminders sent to field tablets.",
+      "type": "object",
+      "properties": {
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetTabletId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "kind": { "type": "string", "enum": ["task", "battery_reminder", "message", "alert"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetUid", "targetTabletId", "senderUid", "senderName", "kind", "body", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": { "schema": "AdminRecord", "description": "Trusted admin UID registry" },
+    "/users/{userId}": { "schema": "UserProfile", "description": "Public operator/dispatcher profiles" },
+    "/users/{userId}/private/{docId}": { "schema": "UserPrivateInfo", "description": "Isolated PII for user accounts" },
+    "/farmers/{farmerId}": { "schema": "Farmer", "description": "Farmer contours, limits, and active irrigation state" },
+    "/waterActions/{actionId}": { "schema": "WaterAction", "description": "Field tablet open/pause/close action logs" },
+    "/photoProofs/{proofId}": { "schema": "PhotoProof", "description": "Compressed live camera photo proof payloads" },
+    "/hydroposts/{postId}": { "schema": "Hydropost", "description": "Canal telemetry hydroposts and sluice gates" },
+    "/incidents/{incidentId}": { "schema": "Incident", "description": "Emergency outages and planned maintenance logs" },
+    "/billingInvoices/{invoiceId}": { "schema": "BillingInvoice", "description": "Tiered 450/675 UZS farmer billing invoices" },
+    "/settings/{settingId}": { "schema": "SystemSettings", "description": "Global tariff, security, and Telegram bot config" },
+    "/auditLogs/{logId}": { "schema": "AuditLog", "description": "Immutable admin audit logs" },
+    "/notifications/{notifId}": { "schema": "NotificationMessage", "description": "Dispatcher-to-tablet messages and reminders" }
+  }
+}

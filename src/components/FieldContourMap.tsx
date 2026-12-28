@@ -987,7 +987,7 @@ export function PaxtachiFieldsMap({
                 setFitTrigger((v) => v + 1);
               }}
               className="h-10 w-10 rounded-xl border border-slate-600 bg-[#0B1120] hover:border-sky-400 text-sky-300 flex items-center justify-center"
-              title="Butun Paxtachi tumanini ko‘rsatish"
+              title="Barcha dalalarni ko‘rsatish"
             >
               <LocateFixed className="w-4 h-4" />
             </button>
@@ -1129,8 +1129,8 @@ export function PaxtachiFieldsMap({
               shapes={leafletShapes}
               labels={leafletLabels}
               gps={operatorGps}
-              fitPoints={DISTRICT_CORNERS}
-              fitKey={String(fitTrigger)}
+              fitPoints={farmers.length > 0 ? farmers : DISTRICT_CORNERS}
+              fitKey={`${fitTrigger}:${farmers.length > 0}`}
             />
           )}
 

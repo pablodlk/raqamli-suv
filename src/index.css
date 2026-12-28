@@ -239,3 +239,8 @@ html.light-theme main .rounded-xl.border {
     display: none;
   }
 }
+
+/* Tailwind draws dividers under every child but the last; cover the first one too */
+html.light-theme .divide-\[\#1E293B\] > :not(:last-child) {
+  border-color: #E2E8F0 !important;
+}

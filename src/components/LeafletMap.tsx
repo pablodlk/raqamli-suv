@@ -42,12 +42,12 @@ const toLatLng = (p: LatLngPoint): [number, number] => [p.lat, p.lng];
 
 function labelElement(label: MapLabel): HTMLElement {
   const box = document.createElement('div');
-  box.className = `absolute -translate-x-1/2 -translate-y-1/2 px-2 py-1 rounded-md border shadow-lg whitespace-nowrap text-[11px] leading-tight text-white bg-slate-950/90 ${
-    label.selected ? 'border-white' : 'border-slate-600'
-  }`;
+  box.className = `absolute -translate-x-1/2 -translate-y-1/2 px-2 py-1 rounded-md border shadow-lg whitespace-nowrap text-[11px] leading-tight`;
+  // Inline colours: the day theme recolours the usual text classes, but the map stays dark
+  box.style.cssText = `color:#fff;background:rgba(2,6,23,.88);border-color:${label.selected ? '#fff' : '#475569'}`;
   label.lines.forEach((text, idx) => {
     const line = document.createElement('div');
-    line.className = idx === 0 ? 'font-bold' : 'text-slate-200';
+    line.className = idx === 0 ? 'font-bold' : '';
     if (idx === 0) line.style.borderLeft = `4px solid ${label.color}`;
     if (idx === 0) line.style.paddingLeft = '5px';
     line.textContent = text; // names are user input, never HTML
@@ -171,7 +171,7 @@ export function LeafletMap({ shapes, labels, gps, fitPoints, fitKey, satellite }
 
   useEffect(() => {
     if (map && fitPoints.length > 0) {
-      map.fitBounds(L.latLngBounds(fitPoints.map(toLatLng)), { padding: [24, 24], animate: false });
+      map.fitBounds(L.latLngBounds(fitPoints.map(toLatLng)), { padding: [48, 40], animate: false });
     }
     // Refit only on request, not on every data sync
     // eslint-disable-next-line react-hooks/exhaustive-deps

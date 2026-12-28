@@ -39,24 +39,25 @@ export function UsageCompareCard({ schedules }: { schedules: IrrigationSchedule[
   const todayTotal = rows.reduce((max, r) => Math.max(max, r.bugun ?? 0), 0);
 
   return (
-    <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-3">
+    <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4 h-full space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-semibold text-slate-100">Bugungi sarf: reja va kecha bilan taqqoslash (m³)</div>
+        <div className="text-sm font-semibold text-slate-100">Bugungi sarf: reja va kecha bilan (m³)</div>
         <div className="text-xs font-mono text-sky-400">{formatM3(todayTotal)} m³</div>
       </div>
       <div className="h-56">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={rows}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+          <LineChart data={rows} margin={{ right: 18 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#94A3B8" strokeOpacity={0.25} />
             <XAxis dataKey="soat" stroke="#94A3B8" fontSize={12} interval={3} />
             <YAxis stroke="#94A3B8" fontSize={12} />
             <Tooltip
               contentStyle={{ backgroundColor: '#0F172A', borderColor: '#1E293B', borderRadius: '8px', fontSize: '12px' }}
+              labelStyle={{ color: '#F1F5F9' }}
             />
             <Legend wrapperStyle={{ fontSize: '12px' }} />
-            <Line dataKey="bugun" name="Bugun" stroke="#0EA5E9" strokeWidth={2.5} dot={false} connectNulls />
-            <Line dataKey="kecha" name="Kecha" stroke="#94A3B8" strokeWidth={2} dot={false} connectNulls />
-            <Line dataKey="reja" name="Reja" stroke="#F59E0B" strokeDasharray="5 4" strokeWidth={2} dot={false} />
+            <Line isAnimationActive={false} dataKey="bugun" name="Bugun" stroke="#0EA5E9" strokeWidth={2.5} dot={false} connectNulls />
+            <Line isAnimationActive={false} dataKey="kecha" name="Kecha" stroke="#94A3B8" strokeWidth={2} dot={false} connectNulls />
+            <Line isAnimationActive={false} dataKey="reja" name="Reja" stroke="#F59E0B" strokeDasharray="5 4" strokeWidth={2} dot={false} />
           </LineChart>
         </ResponsiveContainer>
       </div>

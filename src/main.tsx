@@ -4,7 +4,13 @@ import App from './App.tsx';
 import './index.css';
 
 // Register PWA service worker for offline shell & auto-updates
-registerSW({ immediate: true });
+registerSW({
+  immediate: true,
+  // A page left open never asks for a newer version by itself
+  onRegisteredSW(_url, registration) {
+    if (registration) setInterval(() => void registration.update().catch(() => undefined), 10 * 60_000);
+  },
+});
 
 // Detect Maps JavaScript API auth/billing failures and tile quota errors
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {

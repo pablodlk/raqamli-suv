@@ -1,5 +1,6 @@
-import { distanceToField, formatUzTimestamp } from './geo';
+import { distanceToField, formatUzTimestamp, hasPlace } from './geo';
 import { NO_FIX } from './gps';
+import { t, type TextKey } from './i18n';
 import type { ActionType, Farmer, PhotoProof, SystemSettings } from '../types';
 
 export interface PhotoPoint {
@@ -13,10 +14,11 @@ export interface PhotoPoint {
   title: string;
 }
 
-export const ACTION_LOOK: Record<ActionType, { label: string; cls: string }> = {
+export const ACTION_LOOK: Record<ActionType, { label: TextKey; cls: string }> = {
   open: { label: 'Ochildi', cls: 'bg-emerald-500/15 text-emerald-400' },
   pause: { label: 'To‘xtatildi', cls: 'bg-amber-500/15 text-amber-400' },
   close: { label: 'Yopildi', cls: 'bg-rose-500/15 text-rose-400' },
+  measure: { label: 'Qayta o‘lchandi', cls: 'bg-sky-500/15 text-sky-400' },
 };
 
 /** False when the photo was saved without a position; its coordinates mean nothing then. */
@@ -30,7 +32,7 @@ export function toPhotoPoint(proof: PhotoProof, farmer: Farmer, settings: System
     lat: proof.lat,
     lng: proof.lng,
     field: { lat: farmer.lat, lng: farmer.lng },
-    known: distanceToField(proof.lat, proof.lng, farmer) <= (settings.geofenceMaxMeters || 500),
-    title: `${ACTION_LOOK[proof.actionType].label} · ${formatUzTimestamp(new Date(proof.createdAt)).replace(/\.\d{4},/, '')}`,
+    known: hasPlace(farmer) && distanceToField(proof.lat, proof.lng, farmer) <= (settings.geofenceMaxMeters || 500),
+    title: `${t(ACTION_LOOK[proof.actionType].label)} · ${formatUzTimestamp(new Date(proof.createdAt)).replace(/\.\d{4},/, '')}`,
   };
 }

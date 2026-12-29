@@ -1,14 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -22,21 +12,28 @@ import {
   Waves,
   X,
 } from 'lucide-react';
+import { haText, limitText } from '../lib/fieldText';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import type { DashboardSection, Farmer, PhotoProof } from '../types';
 import { formatDuration, formatM3, formatUzTimestamp, localDateIso } from '../lib/geo';
-import { getCropColor, normalizeFarmerPlots, shortCropLabel } from '../lib/crops';
+import { normalizeFarmerPlots, shortCropLabel } from '../lib/crops';
+import { t, tData, useLang, type TextKey, tName } from '../lib/i18n';
 import { isNotIrrigated, liveSeasonM3, sameIrrigation, summarizeIrrigation } from '../lib/irrigation';
 import { ACTION_LOOK, hasPosition, toPhotoPoint } from '../lib/photoPoints';
-import { buildSampleSnapshot } from '../lib/localStore';
+import { loadSamples } from '../lib/loadSamples';
 import { seedInitialWorkspaceData } from '../lib/seedService';
-import { restoreBackup } from '../lib/serverSync';
+import { fetchHistory } from '../lib/serverSync';
+import { cumulativeByHour, dailyUsage } from '../lib/usage';
+import { usePolledJson } from '../hooks/usePolledJson';
 import { useAuth } from './AuthProvider';
 import { FieldContourMap, PaxtachiFieldsMap } from './FieldContourMap';
 import { FarmerPassportModal } from './FarmerPassportModal';
 import { ActionDetailModal } from './ActionDetailModal';
 import { ActivityCard } from './ActivityCard';
-import { UsageCompareCard } from './UsageCompareCard';
+import { MassifShareCard } from './MassifShareCard';
+import { StatusStrip } from './StatusStrip';
+import { StatCard } from './ui';
+import { WaterChartCard } from './WaterChartCard';
 
 interface DashboardOverviewProps {
   data: WorkspaceData;
@@ -46,14 +43,32 @@ interface DashboardOverviewProps {
 }
 
 type MapStatusFilter = 'all' | Farmer['status'];
-type ChartTab = 'farmers' | 'massifs' | 'crops';
 
-const STATUS_LABEL: Record<Farmer['status'], { label: string; textCls: string }> = {
+const STATUS_LABEL: Record<Farmer['status'], { label: TextKey; textCls: string }> = {
   open: { label: 'Ochiq', textCls: 'text-emerald-400' },
   paused: { label: 'Pauzada', textCls: 'text-amber-400' },
   closed: { label: 'Yopilgan', textCls: 'text-slate-400' },
   over_limit: { label: 'Limitdan oshdi', textCls: 'text-rose-400' },
 };
+
+/** Daily use over the last week, today last; the chart below has the numbers. */
+function Sparkline({ values }: { values: number[] }) {
+  const max = Math.max(...values);
+  if (max <= 0) return null;
+  const points = values.map((v, i) => `${(i / (values.length - 1)) * 100},${30 - (v / max) * 26}`).join(' ');
+  return (
+    <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="w-28 h-9 shrink-0" aria-hidden="true">
+      <polygon points={`0,32 ${points} 100,32`} fill="var(--series-1)" fillOpacity={0.2} />
+      <polyline
+        points={points}
+        fill="none"
+        stroke="var(--series-1)"
+        strokeWidth={2}
+        vectorEffect="non-scaling-stroke"
+      />
+    </svg>
+  );
+}
 
 export function DashboardOverview({
   data,
@@ -62,11 +77,15 @@ export function DashboardOverview({
   onNavigateSection,
 }: DashboardOverviewProps) {
   const { profile, isAdmin, isLocalSession } = useAuth();
+  const lang = useLang();
+  // Loaded again as soon as the first farmers appear: the sample brings its own past readings
+  const hasFarmers = data.farmers.length > 0;
+  const loadHistory = useCallback(() => fetchHistory(), [hasFarmers]);
+  const history = usePolledJson(loadHistory, 60_000);
   const [seedError, setSeedError] = useState('');
   const [seeding, setSeeding] = useState(false);
   const [selectedActionId, setSelectedActionId] = useState('');
   const [mapFilter, setMapFilter] = useState<MapStatusFilter>('all');
-  const [chartTab, setChartTab] = useState<ChartTab>('farmers');
   const [drawerFarmerId, setDrawerFarmerId] = useState<string>('');
   const [passportFarmerId, setPassportFarmerId] = useState<string>('');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -81,21 +100,7 @@ export function DashboardOverview({
     setSeeding(true);
     try {
       if (isLocalSession) {
-        const sample = buildSampleSnapshot();
-        const { operators, settings, auditLogs, notifications } = data;
-        const known = new Set(operators.map((o) => o.id));
-        await restoreBackup(
-          JSON.stringify({
-            format: 'raqamli-suv-backup',
-            workspace: {
-              ...sample,
-              settings,
-              auditLogs,
-              notifications,
-              operators: [...operators, ...sample.operators.filter((o) => !known.has(o.id))],
-            },
-          })
-        );
+        await loadSamples(data);
       } else {
         await seedInitialWorkspaceData(profile);
         await data.reloadSettingsAndLogs();
@@ -115,7 +120,7 @@ export function DashboardOverview({
     () => summarizeIrrigation(data.farmers, data.waterActions, 'season', nowMs),
     [data.farmers, data.waterActions, nowMs]
   );
-  const topFarmers = [...irrigation].sort((a, b) => b.seasonM3 - a.seasonM3).slice(0, 6);
+  const topFarmers = [...irrigation].sort((a, b) => b.seasonM3 - a.seasonM3).slice(0, 5);
   const dryWeek = useMemo(
     () => summarizeIrrigation(data.farmers, data.waterActions, '7d', nowMs).filter(isNotIrrigated),
     [data.farmers, data.waterActions, nowMs]
@@ -131,15 +136,11 @@ export function DashboardOverview({
     [data.farmers]
   );
   const totalUtilizationPct =
-    totalLimitM3 > 0 ? Math.min(100, Math.round((totalUsedM3 / totalLimitM3) * 100)) : 0;
+    totalLimitM3 > 0 ? Math.round((totalUsedM3 / totalLimitM3) * 100) : 0;
 
   const openFarms = useMemo(
     () => data.farmers.filter((f) => f.status === 'open'),
     [data.farmers]
-  );
-  const totalFlowLps = useMemo(
-    () => openFarms.reduce((s, f) => s + (f.flowRateLps || 0), 0),
-    [openFarms]
   );
   const openAreaHa = useMemo(
     () => openFarms.reduce((s, f) => s + (f.areaHa || 0), 0),
@@ -164,36 +165,25 @@ export function DashboardOverview({
     () => data.incidents.filter((i) => i.status !== 'resolved'),
     [data.incidents]
   );
-  const onlineTablets = useMemo(
-    () => data.operators.filter((o) => o.isOnline !== false).length,
-    [data.operators]
-  );
+  const onlineTablets = data.operators.filter((o) => o.isOnline).length;
+  const batteries = data.operators.flatMap((o) => (o.isOnline && o.batteryPercent !== undefined ? [o.batteryPercent] : []));
+  const averageBattery =
+    batteries.length > 0 ? Math.round(batteries.reduce((s, b) => s + b, 0) / batteries.length) : null;
 
-  // Water distribution across massifs + never-irrigated fields count
-  const waterFlowSummary = useMemo(() => {
-    const roots = data.hydroposts.filter((h) => !h.parentPostId);
-    const sourceLps =
-      roots.length > 0
-        ? roots.reduce((s, h) => s + (h.flowRateLps || 0), 0)
-        : data.hydroposts.reduce((s, h) => s + (h.flowRateLps || 0), 0);
-
-    const palette = ['#0EA5E9', '#10B981', '#F59E0B', '#A855F7', '#EC4899'];
-    const map = new Map<string, number>();
-    for (const { farmer, seasonM3 } of irrigation) {
-      const key = farmer.massif.replace(' massivi', '');
-      map.set(key, (map.get(key) ?? 0) + Math.round(seasonM3));
-    }
-    const shares = Array.from(map.entries())
-      .map(([name, m3], idx) => ({
-        name,
-        m3,
-        pct: totalUsedM3 > 0 ? Math.round((m3 / totalUsedM3) * 100) : 0,
-        color: palette[idx % palette.length],
-      }))
-      .sort((a, b) => b.m3 - a.m3);
-
-    return { sourceLps, shares };
-  }, [data.hydroposts, irrigation, totalUsedM3]);
+  const week = useMemo(() => {
+    const used = dailyUsage(history ?? []);
+    return Array.from({ length: 7 }, (_, i) => used.get(localDateIso(new Date(nowMs - (6 - i) * 86_400_000))) ?? 0);
+  }, [history, nowMs]);
+  // Yesterday's use up to this same time of day, between two hourly readings
+  const vsYesterdayPct = useMemo(() => {
+    const byHour = cumulativeByHour(history ?? [], localDateIso(new Date(nowMs - 86_400_000)));
+    const now = new Date(nowMs);
+    const from = byHour[now.getHours()];
+    const to = byHour[now.getHours() + 1];
+    if (from === null || to === null) return null;
+    const usedByNow = from + ((to - from) * now.getMinutes()) / 60;
+    return usedByNow > 0 ? Math.round((todayM3 / usedByNow - 1) * 100) : null;
+  }, [history, nowMs, todayM3]);
 
   const mapFarmers = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
@@ -226,64 +216,20 @@ export function DashboardOverview({
     [data.farmers, openFarms.length, overLimitFarms.length, pausedFarms.length]
   );
 
-  const todayIso = localDateIso();
+  const todayIso = localDateIso(new Date(nowMs));
+  const todayActions = data.waterActions.filter((a) => localDateIso(new Date(a.createdAt)) === todayIso);
+  const withPhoto = todayActions.filter((a) => a.hasPhoto).length;
   const upcomingSchedules = useMemo(
     () =>
       [...(data.schedules ?? [])]
         .filter((s) => s.status === 'active' || s.status === 'planned')
         .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`))
-        .slice(0, 5),
+        .slice(0, 4),
     [data.schedules]
   );
 
-  const chartData = useMemo(() => {
-    if (chartTab === 'farmers') {
-      return [...data.farmers]
-        .sort((a, b) => liveSeasonM3(b, nowMs) - liveSeasonM3(a, nowMs))
-        .slice(0, 7)
-        .map((f) => ({
-          name: f.contourNumber,
-          sarf: Math.round(liveSeasonM3(f, nowMs)),
-          limit: Math.round(f.seasonalLimitM3 || 0),
-          color: '#0EA5E9',
-        }));
-    }
-    if (chartTab === 'massifs') {
-      const m = new Map<string, { sarf: number; limit: number }>();
-      for (const f of data.farmers) {
-        const key = f.massif.replace(' massivi', '');
-        const prev = m.get(key) ?? { sarf: 0, limit: 0 };
-        prev.sarf += Math.round(liveSeasonM3(f, nowMs));
-        prev.limit += Math.round(f.seasonalLimitM3 || 0);
-        m.set(key, prev);
-      }
-      return Array.from(m.entries()).map(([name, v]) => ({
-        name,
-        sarf: v.sarf,
-        limit: v.limit,
-        color: '#0EA5E9',
-      }));
-    }
-    const cMap = new Map<string, { name: string; sarf: number; color: string }>();
-    for (const f of data.farmers) {
-      const plots = normalizeFarmerPlots(f);
-      const totalHa = Math.max(0.1, f.areaHa || plots.reduce((s, p) => s + p.areaHa, 0));
-      plots.forEach((p, idx) => {
-        const label = shortCropLabel(p.cropType);
-        const prev = cMap.get(label) ?? {
-          name: label,
-          sarf: 0,
-          color: p.color || getCropColor(p.cropType, idx),
-        };
-        prev.sarf = Math.round(prev.sarf + liveSeasonM3(f, nowMs) * (p.areaHa / totalHa));
-        cMap.set(label, prev);
-      });
-    }
-    return Array.from(cMap.values()).sort((a, b) => b.sarf - a.sarf);
-  }, [chartTab, data.farmers, nowMs]);
-
   const proofByAction = useMemo(
-    () => new Map<string, PhotoProof>(data.photoProofs.map((p) => [p.actionId, p])),
+    () => new Map<string, PhotoProof>(data.photoProofs.filter((p) => !p.part).map((p) => [p.actionId, p])),
     [data.photoProofs]
   );
 
@@ -309,7 +255,7 @@ export function DashboardOverview({
       .flatMap((a) => proofByAction.get(a.id) ?? [])
       .filter(hasPosition)
       .map((p) => toPhotoPoint(p, drawerFarmer, data.settings));
-  }, [data.settings, data.waterActions, drawerFarmer, drawerFarmerActions, proofByAction]);
+  }, [data.settings, data.waterActions, drawerFarmer, drawerFarmerActions, proofByAction, lang]);
 
   const operatorNameByUid = useMemo(() => {
     const m = new Map<string, string>();
@@ -321,13 +267,13 @@ export function DashboardOverview({
   const urgentCount = expiredFarms.length + overLimitFarms.length + activeIncidents.length;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
+    <div className="max-w-[1840px] mx-auto space-y-5">
       {/* Empty state bootstrap */}
       {isAdmin && isEmpty && (
-        <div className="p-4 rounded-xl bg-[#111827] border border-[#1E293B] flex flex-wrap items-center justify-between gap-3">
+        <div className="p-4 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-3">
           <span className="text-sm text-slate-300">
-            Hali fermer yo‘q. Haqiqiy fermerlarni qo‘shing yoki sinab ko‘rish uchun namuna yuklang.
-            {seedError && <span className="block text-rose-400">{seedError}</span>}
+            {t('Hali fermer yo‘q. Haqiqiy fermerlarni qo‘shing yoki sinab ko‘rish uchun namuna yuklang.')}
+            {seedError && <span className="block text-rose-400">{tData(seedError)}</span>}
           </span>
           <span className="flex flex-wrap gap-2">
           <button
@@ -335,32 +281,29 @@ export function DashboardOverview({
             onClick={() => onNavigateSection?.('farmers')}
             className="h-9 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs"
           >
-            Fermer qo‘shish
+            {t('Fermer qo‘shish')}
           </button>
           <button
             type="button"
             onClick={() => void handleSeed()}
             disabled={seeding}
-            className="h-9 px-4 rounded-lg bg-[#0B1120] border border-[#1E293B] hover:border-sky-500/50 disabled:opacity-60 text-slate-200 font-medium text-xs inline-flex items-center gap-1.5"
+            className="h-9 px-4 rounded-lg bg-canvas border border-line hover:border-sky-500/50 disabled:opacity-60 text-slate-200 font-medium text-xs inline-flex items-center gap-1.5"
           >
             <Database className="w-4 h-4" />
-            {seeding ? 'Yuklanmoqda...' : 'Namuna yuklash'}
+            {seeding ? t('Yuklanmoqda...') : t('Namuna yuklash')}
           </button>
           </span>
         </div>
       )}
 
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 className="text-lg sm:text-xl font-bold text-slate-50">Paxtachi tumani: bugungi suv holati</h2>
-        <span className="text-xs sm:text-sm text-slate-400 tabular-nums">{formatUzTimestamp(new Date(nowMs))}</span>
-      </div>
+      <StatusStrip data={data} onNavigateSection={onNavigateSection} />
 
       {/* Single calm Urgent Alert strip (only when something genuinely needs attention) */}
       {urgentCount > 0 && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 rounded-xl bg-rose-500/[0.07] border border-rose-500/25 text-sm">
           <span className="inline-flex items-center gap-1.5 font-semibold text-rose-300">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            E’tibor talab:
+            {t('E’tibor talab')}:
           </span>
 
           {expiredFarms.map((f) => (
@@ -370,7 +313,7 @@ export function DashboardOverview({
               onClick={() => openFarmerDrawer(f.id)}
               className="text-rose-100 hover:text-white underline decoration-rose-400/50 underline-offset-4 text-xs sm:text-sm"
             >
-              {f.contourNumber} muddati o‘tdi
+              {f.contourNumber} {t('muddati o‘tdi')}
             </button>
           ))}
 
@@ -381,7 +324,7 @@ export function DashboardOverview({
               onClick={() => openFarmerDrawer(f.id)}
               className="text-amber-200 hover:text-white underline decoration-amber-400/50 underline-offset-4 text-xs sm:text-sm"
             >
-              {f.contourNumber} limitdan oshdi
+              {f.contourNumber} {t('limitdan oshdi')}
             </button>
           ))}
 
@@ -391,7 +334,7 @@ export function DashboardOverview({
               onClick={() => onNavigateSection?.('incidents')}
               className="text-rose-200 hover:text-white font-medium inline-flex items-center gap-1 ml-auto text-xs sm:text-sm"
             >
-              {activeIncidents.length} ta avariya
+              {t('{n} ta avariya', { n: activeIncidents.length })}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
@@ -399,147 +342,111 @@ export function DashboardOverview({
       )}
 
       {/* The four questions a dispatcher asks first */}
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
-        <button
-          type="button"
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          title={t('Bugungi suv sarfi')}
+          value={`≈${formatM3(todayM3)}`}
+          unit={t('m³')}
+          note={t('Kiritilgan oqim va vaqt bo‘yicha taxminiy')}
+          icon={Droplets}
+          tone="sky"
           onClick={() => onNavigateSection?.('fields')}
-          className="text-left bg-[#111827] border border-[#1E293B] hover:border-sky-500/50 rounded-2xl p-4 sm:p-5 transition-colors"
         >
-          <span className="flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-400 inline-flex items-center justify-center shrink-0">
-              <Droplets className="w-5 h-5" />
+          <div className="flex items-end justify-between gap-3">
+            <span className="text-xs text-slate-300">
+              {vsYesterdayPct === null ? (
+                t('Oxirgi 7 kun')
+              ) : (
+                <>
+                  <strong className="tabular-nums text-slate-100">
+                    {vsYesterdayPct > 0 ? '+' : ''}
+                    {vsYesterdayPct}%
+                  </strong>{' '}
+                  {t('kechagi shu vaqtga nisbatan')}
+                </>
+              )}
             </span>
-            <span className="text-xs sm:text-sm text-slate-300 leading-tight">Mavsumda berilgan suv</span>
-          </span>
-          <span className="block mt-3 text-2xl sm:text-3xl font-bold tabular-nums text-slate-50">
-            {formatM3(totalUsedM3)} <span className="text-sm font-medium text-slate-400">m³</span>
-          </span>
-          <span className="block mt-1 text-xs text-slate-400">Limitning {totalUtilizationPct}% i · {formatM3(totalLimitM3)} m³</span>
-        </button>
-        <button
-          type="button"
+            <Sparkline values={week} />
+          </div>
+        </StatCard>
+
+        <StatCard
+          title={t('Hozir sug‘orilmoqda')}
+          value={openAreaHa.toFixed(1)}
+          unit={t('ga')}
+          note={t('{n} ta dalada suv ochiq, {p} tasi pauzada', { n: openFarms.length, p: pausedFarms.length })}
+          icon={Waves}
+          tone="emerald"
           onClick={() => onNavigateSection?.('farmers')}
-          className="text-left bg-[#111827] border border-[#1E293B] hover:border-sky-500/50 rounded-2xl p-4 sm:p-5 transition-colors"
         >
-          <span className="flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 inline-flex items-center justify-center shrink-0">
-              <Waves className="w-5 h-5" />
-            </span>
-            <span className="text-xs sm:text-sm text-slate-300 leading-tight">Hozir suv ochiq</span>
-          </span>
-          <span className="block mt-3 text-2xl sm:text-3xl font-bold tabular-nums text-slate-50">
-            {openFarms.length} <span className="text-sm font-medium text-slate-400">ta dala</span>
-          </span>
-          <span className="block mt-1 text-xs text-slate-400">{openAreaHa.toFixed(1)} ga · {formatM3(totalFlowLps)} l/s</span>
-        </button>
-        <button
-          type="button"
+          <div className="space-y-1.5">
+            <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+              <div className="h-full rounded-full bg-sky-400" style={{ width: `${Math.min(100, totalUtilizationPct)}%` }} />
+            </div>
+            <div className="text-xs text-slate-300">
+              {t('Mavsumiy limitning {n}% i ishlatildi', { n: totalUtilizationPct })}
+            </div>
+          </div>
+        </StatCard>
+
+        <StatCard
+          title={t('7 kunda sug‘ormagan')}
+          value={String(dryWeek.length)}
+          unit={t('ta fermer')}
+          note={
+            dryWeek.length > 0
+              ? dryWeek.slice(0, 4).map((x) => x.farmer.contourNumber).join(', ')
+              : t('Hamma sug‘organ')
+          }
+          icon={CalendarX2}
+          tone="amber"
           onClick={() => onNavigateSection?.('fields')}
-          className="text-left bg-[#111827] border border-[#1E293B] hover:border-sky-500/50 rounded-2xl p-4 sm:p-5 transition-colors"
         >
-          <span className="flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 inline-flex items-center justify-center shrink-0">
-              <CalendarX2 className="w-5 h-5" />
-            </span>
-            <span className="text-xs sm:text-sm text-slate-300 leading-tight">7 kunda sug‘ormagan</span>
-          </span>
-          <span className="block mt-3 text-2xl sm:text-3xl font-bold tabular-nums text-slate-50">
-            {dryWeek.length} <span className="text-sm font-medium text-slate-400">ta fermer</span>
-          </span>
-          <span className="block mt-1 text-xs text-slate-400">{dryWeek.length > 0 ? dryWeek.slice(0, 3).map((x) => x.farmer.contourNumber).join(', ') : 'Hamma sug‘organ'}</span>
-        </button>
-        <button
-          type="button"
+          <div className="text-xs text-slate-300 space-y-1">
+            <div>{t('Muddati o‘tgan ochiq dalalar')}: <strong className="tabular-nums">{expiredFarms.length}</strong></div>
+            <div>{t('Limitdan oshgan')}: <strong className="tabular-nums">{overLimitFarms.length}</strong></div>
+          </div>
+        </StatCard>
+
+        <StatCard
+          title={t('Planshetlar')}
+          value={`${onlineTablets} / ${data.operators.filter((o) => o.tabletId).length}`}
+          unit={t('onlayn')}
+          note={t('Hozir aloqada bo‘lgan planshetlar')}
+          icon={Users}
+          tone="sky"
           onClick={() => onNavigateSection?.('tablets')}
-          className="text-left bg-[#111827] border border-[#1E293B] hover:border-sky-500/50 rounded-2xl p-4 sm:p-5 transition-colors"
         >
-          <span className="flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-400 inline-flex items-center justify-center shrink-0">
-              <Users className="w-5 h-5" />
-            </span>
-            <span className="text-xs sm:text-sm text-slate-300 leading-tight">Xodimlar aloqada</span>
-          </span>
-          <span className="block mt-3 text-2xl sm:text-3xl font-bold tabular-nums text-slate-50">
-            {onlineTablets} <span className="text-sm font-medium text-slate-400">/ {data.operators.length}</span>
-          </span>
-          <span className="block mt-1 text-xs text-slate-400">Planshetdan kirgan xodimlar</span>
-        </button>
+          <div className="text-xs text-slate-300 space-y-1">
+            <div>
+              {t('Bugungi harakatlar')}: <strong className="tabular-nums">{todayActions.length}</strong>
+              {todayActions.length > 0 && (
+                <> · {t('foto bilan {n}%', { n: Math.round((withPhoto / todayActions.length) * 100) })}</>
+              )}
+            </div>
+            <div>
+              {t('Batareya o‘rtacha')}:{' '}
+              <strong className="tabular-nums">{averageBattery === null ? '—' : `${averageBattery}%`}</strong>
+            </div>
+          </div>
+        </StatCard>
       </div>
 
-      {/* What happened in the fields today */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        <div className="xl:col-span-8">
-          <ActivityCard
-            data={data}
-            globalSearch={globalSearch}
-            todayM3={todayM3}
-            onSelect={setSelectedActionId}
-          />
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <div className="xl:col-span-2 min-w-0">
+          <WaterChartCard farmers={data.farmers} schedules={data.schedules ?? []} history={history} nowMs={nowMs} />
         </div>
-
-        <div className="xl:col-span-4 bg-[#111827] border border-[#1E293B] rounded-xl p-4 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#1E293B]">
-            <h2 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-1.5">
-              <CalendarDays className="w-4 h-4 text-sky-400" />
-              Yaqin navbatlar
-            </h2>
-            {onNavigateSection && (
-              <button
-                type="button"
-                onClick={() => onNavigateSection('schedule')}
-                className="text-xs text-sky-400 hover:text-sky-300 font-medium"
-              >
-                Barchasi
-              </button>
-            )}
-          </div>
-
-          <div className="flex-1 divide-y divide-[#1E293B] overflow-y-auto">
-            {upcomingSchedules.length === 0 ? (
-              <div className="py-10 text-center text-sm text-slate-500">
-                Rejalashtirilgan navbatlar yo‘q.
-              </div>
-            ) : (
-              upcomingSchedules.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => openFarmerDrawer(s.farmerId)}
-                  className="w-full py-3 text-left hover:bg-[#172033]/50 -mx-1 px-1 rounded-lg transition-colors space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-slate-100 truncate">
-                      {s.farmerName}
-                    </span>
-                    <span
-                      className={`text-xs font-medium shrink-0 ${
-                        s.status === 'active' ? 'text-emerald-400' : 'text-sky-400'
-                      }`}
-                    >
-                      {s.status === 'active' ? 'Jarayonda' : 'Rejada'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-                    <span className="font-mono tabular-nums truncate">
-                      {s.contourNumber} · {s.date === todayIso ? 'Bugun' : s.date.split('-').reverse().join('.')} {s.startTime}
-                    </span>
-                    <span className="font-mono tabular-nums text-slate-300 shrink-0">
-                      {formatM3(s.plannedM3)} m³
-                    </span>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        </div>
+        <MassifShareCard rows={irrigation} />
       </div>
+
+      <ActivityCard data={data} globalSearch={globalSearch} todayM3={todayM3} onSelect={setSelectedActionId} />
 
       {/* Map + who received how much */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        <div className="xl:col-span-8 bg-[#111827] border border-[#1E293B] rounded-xl p-4 space-y-3">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <div className="xl:col-span-8 min-w-0 bg-surface border border-line rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-100">Dalalar xaritasi</h2>
-            <div className="flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#0B1120] border border-[#1E293B]">
+            <h2 className="text-sm font-semibold text-slate-100">{t('Dalalar xaritasi')}</h2>
+            <div className="flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-canvas border border-line">
               {(
                 [
                   { id: 'all', label: 'Barchasi', count: statusCounts.all },
@@ -561,7 +468,7 @@ export function DashboardOverview({
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    <span>{chip.label}</span>
+                    <span>{t(chip.label)}</span>
                     <span className="font-mono tabular-nums opacity-80">{chip.count}</span>
                   </button>
                 );
@@ -571,6 +478,7 @@ export function DashboardOverview({
 
           <PaxtachiFieldsMap
             farmers={mapFarmers}
+            waterActions={data.waterActions}
             selectedFarmerId={drawerFarmerId}
             onSelectFarmer={openFarmerDrawer}
             onAssignContour={
@@ -578,23 +486,24 @@ export function DashboardOverview({
             }
             heightClass="h-[380px] sm:h-[440px]"
             isOnline={isOnline}
-            title="Paxtachi tumani dalalari"
+            title={t('Paxtachi tumani dalalari')}
           />
         </div>
 
-        <div className="xl:col-span-4 bg-[#111827] border border-[#1E293B] rounded-xl p-4 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#1E293B]">
-            <h2 className="text-sm font-semibold text-slate-100">Kim qancha suv oldi</h2>
+        <div className="xl:col-span-4 min-w-0 space-y-4">
+        <div className="bg-surface border border-line rounded-xl p-4 flex flex-col">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-line">
+            <h2 className="text-sm font-semibold text-slate-100">{t('Kim qancha suv oldi')}</h2>
             <button
               type="button"
               onClick={() => onNavigateSection?.('fields')}
               className="text-xs text-sky-400 hover:text-sky-300 font-medium inline-flex items-center gap-1"
             >
-              To‘liq hisob
+              {t('To‘liq hisob')}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="divide-y divide-[#1E293B]">
+          <div className="divide-y divide-line">
             {topFarmers.map(({ farmer: f, count, seasonM3, lastMs }) => {
               const pct = f.seasonalLimitM3 > 0 ? Math.round((seasonM3 / f.seasonalLimitM3) * 100) : 0;
               const days = lastMs === null ? null : Math.floor((nowMs - lastMs) / 86_400_000);
@@ -603,12 +512,12 @@ export function DashboardOverview({
                   key={f.id}
                   type="button"
                   onClick={() => openFarmerDrawer(f.id)}
-                  className="w-full py-3 text-left space-y-1.5 hover:bg-[#172033]/50 rounded-lg transition-colors"
+                  className="w-full py-3 text-left space-y-1.5 hover:bg-elevated/50 rounded-lg transition-colors"
                 >
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-semibold text-slate-100 truncate">{f.name}</span>
+                    <span className="text-sm font-semibold text-slate-100 truncate">{tName(f.name)}</span>
                     <span className="text-sm font-bold tabular-nums text-slate-100 whitespace-nowrap">
-                      {formatM3(seasonM3)} m³
+                      {formatM3(seasonM3)} {t('m³')}
                     </span>
                   </span>
                   <span className="block h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -621,154 +530,79 @@ export function DashboardOverview({
                   </span>
                   <span className="flex items-center justify-between gap-2 text-xs text-slate-400">
                     <span>
-                      {count} marta ·{' '}
+                      {t('{n} marta', { n: count })} ·{' '}
                       {f.status === 'open'
-                        ? 'hozir ochiq'
+                        ? t('hozir ochiq')
                         : days === null
-                          ? 'sug‘orish qaydi yo‘q'
+                          ? t('sug‘orish qaydi yo‘q')
                           : days <= 0
-                            ? 'bugun sug‘ordi'
-                            : `${days} kun oldin`}
+                            ? t('bugun sug‘ordi')
+                            : t('{n} kun oldin', { n: days })}
                     </span>
-                    <span className={pct > 100 ? 'text-rose-400 font-semibold' : ''}>limitning {pct}% i</span>
+                    <span className={pct > 100 ? 'text-rose-400 font-semibold' : ''}>{f.seasonalLimitM3 > 0 ? t('Limitning {n}% i', { n: pct }) : t('Limit kiritilmagan')}</span>
                   </span>
                 </button>
               );
             })}
             {topFarmers.length === 0 && (
-              <div className="py-10 text-center text-sm text-slate-500">Fermerlar hali qo‘shilmagan.</div>
+              <div className="py-10 text-center text-sm text-slate-500">{t('Fermerlar hali qo‘shilmagan.')}</div>
             )}
           </div>
         </div>
-      </div>
 
-      {/* Executive Water Distribution Flow Strip */}
-      <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs sm:text-sm">
-            <span className="font-semibold text-slate-100">Suv hududlarga qanday taqsimlandi</span>
-            <span className="text-slate-400">
-              Manbadan:{' '}
-              <strong className="font-mono text-sky-400">{formatM3(waterFlowSummary.sourceLps)} l/s</strong>
-            </span>
-            <span className="text-slate-400">
-              Dalalarga yetgan:{' '}
-              <strong className="font-mono text-emerald-400">{formatM3(totalUsedM3)} m³</strong>
-            </span>
+        <div className="bg-surface border border-line rounded-xl p-4">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-line">
+            <h2 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-1.5">
+              <CalendarDays className="w-4 h-4 text-sky-400" />
+              {t('Yaqin navbatlar')}
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigateSection?.('schedule')}
+              className="text-xs text-sky-400 hover:text-sky-300 font-medium"
+            >
+              {t('Barchasi')}
+            </button>
           </div>
-        </div>
-
-        <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden flex">
-          {waterFlowSummary.shares.map((s) => (
-            <div
-              key={s.name}
-              style={{ width: `${Math.max(s.pct, s.m3 > 0 ? 2 : 0)}%`, backgroundColor: s.color }}
-              title={`${s.name}: ${formatM3(s.m3)} m³ (${s.pct}%)`}
-            />
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
-          {waterFlowSummary.shares.map((s) => (
-            <span key={s.name} className="inline-flex items-center gap-1.5 text-slate-300">
-              <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: s.color }} />
-              <span>{s.name}</span>
-              <span className="font-mono tabular-nums text-slate-400">
-                {formatM3(s.m3)} m³ ({s.pct}%)
-              </span>
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        <div className="xl:col-span-6 bg-[#111827] border border-[#1E293B] rounded-xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-100">Mavsumiy sarf va limit (m³)</h2>
-            <div className="inline-flex rounded-lg border border-[#1E293B] bg-[#0B1120] p-0.5">
-              {(
-                [
-                  { id: 'farmers', label: 'Fermerlar' },
-                  { id: 'massifs', label: 'Hududlar' },
-                  { id: 'crops', label: 'Ekinlar' },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setChartTab(t.id)}
-                  className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors ${
-                    chartTab === t.id
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="h-60 w-full">
-            {chartData.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-sm text-slate-500">
-                Ma’lumot yo‘q
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} barGap={4}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#94A3B8" strokeOpacity={0.25} vertical={false} />
-                  <XAxis dataKey="name" stroke="#94A3B8" fontSize={11} tickLine={false} />
-                  <YAxis stroke="#94A3B8" fontSize={11} tickLine={false} axisLine={false} />
-                  <Tooltip
-                    cursor={{ fill: 'rgba(148,163,184,0.06)' }}
-                    contentStyle={{
-                      backgroundColor: '#0F172A',
-                      borderColor: '#1E293B',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                    }}
-                    itemStyle={{ color: '#F1F5F9' }}
-                    labelStyle={{ color: '#F1F5F9' }}
-                  />
-                  {chartTab !== 'crops' && (
-                    <Bar
-                      isAnimationActive={false}
-                      dataKey="limit"
-                      name="Limit (m³)"
-                      fill="#94A3B8"
-                      fillOpacity={0.5}
-                      radius={[4, 4, 0, 0]}
-                      maxBarSize={26}
-                    />
-                  )}
-                  <Bar
-                    isAnimationActive={false}
-                    dataKey="sarf"
-                    name="Sarf (m³)"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={chartTab === 'crops' ? 38 : 26}
+          <div className="divide-y divide-line">
+            {upcomingSchedules.length === 0 && (
+              <div className="py-6 text-center text-sm text-slate-400">{t('Rejalashtirilgan navbatlar yo‘q.')}</div>
+            )}
+            {upcomingSchedules.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => openFarmerDrawer(s.farmerId)}
+                className="w-full py-2.5 text-left hover:bg-elevated/50 rounded-lg transition-colors space-y-1"
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-slate-100 truncate">{tName(s.farmerName)}</span>
+                  <span
+                    className={`text-xs font-medium shrink-0 ${s.status === 'active' ? 'text-emerald-400' : 'text-sky-400'}`}
                   >
-                    {chartData.map((entry) => (
-                      <Cell key={entry.name} fill={entry.color} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            )}
+                    {s.status === 'active' ? t('Jarayonda') : t('Rejada')}
+                  </span>
+                </span>
+                <span className="flex items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                  <span className="truncate">
+                    {s.contourNumber} · {s.date === todayIso ? t('Bugun') : s.date.split('-').reverse().join('.')} {s.startTime}
+                  </span>
+                  <span className="text-slate-300 shrink-0">{formatM3(s.plannedM3)} {t('m³')}</span>
+                </span>
+              </button>
+            ))}
           </div>
         </div>
-        <div className="xl:col-span-6">
-          <UsageCompareCard schedules={data.schedules ?? []} />
-        </div>
       </div>
+      </div>
+
 
       {/* In-place Farmer Quick-View Drawer */}
       {drawerFarmer && (() => {
         const plots = normalizeFarmerPlots(drawerFarmer);
         const pct =
           drawerFarmer.seasonalLimitM3 > 0
-            ? Math.min(100, Math.round((liveSeasonM3(drawerFarmer, nowMs) / drawerFarmer.seasonalLimitM3) * 100))
+            ? Math.round((liveSeasonM3(drawerFarmer, nowMs) / drawerFarmer.seasonalLimitM3) * 100)
             : 0;
         const isExpired =
           drawerFarmer.status === 'open' &&
@@ -782,7 +616,7 @@ export function DashboardOverview({
         const opName =
           operatorNameByUid.get(drawerFarmer.assignedOperatorUid) ||
           drawerFarmer.assignedOperatorName ||
-          'Biriktirilmagan';
+          t('Biriktirilmagan');
 
         return (
           <div className="fixed inset-0 z-50 flex justify-end">
@@ -790,16 +624,16 @@ export function DashboardOverview({
               className="fixed inset-0 bg-black/65"
               onClick={() => setDrawerFarmerId('')}
             />
-            <div className="relative w-full max-w-md bg-[#0F172A] border-l border-[#1E293B] h-full flex flex-col">
-              <div className="px-5 py-4 border-b border-[#1E293B] flex items-start justify-between gap-3">
+            <div className="relative w-full max-w-md bg-panel border-l border-line h-full flex flex-col">
+              <div className="px-5 py-4 border-b border-line flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-1">
                   <h3 className="text-base font-semibold text-white truncate">
-                    {drawerFarmer.name}
+                    {tName(drawerFarmer.name)}
                   </h3>
                   <div className="text-xs text-slate-400">
-                    {drawerFarmer.contourNumber} · {drawerFarmer.areaHa} ga ·{' '}
+                    {drawerFarmer.contourNumber} · {haText(drawerFarmer.areaHa)} ·{' '}
                     <span className={isExpired ? 'text-rose-400 font-medium' : `${st.textCls} font-medium`}>
-                      {isExpired ? 'Muddati o‘tdi' : st.label}
+                      {isExpired ? t('Muddati o‘tgan') : t(st.label)}
                     </span>
                   </div>
                 </div>
@@ -823,7 +657,7 @@ export function DashboardOverview({
                   >
                     <span className="inline-flex items-center gap-1.5">
                       <Clock className="w-3.5 h-3.5" />
-                      {isExpired ? 'Muddati o‘tgan' : `Qoldi: ${formatDuration(remSec ?? 0)}`}
+                      {isExpired ? t('Muddati o‘tgan') : `${t('Qoldi')}: ${formatDuration(remSec ?? 0)}`}
                     </span>
                     <span className="font-mono tabular-nums">
                       {formatUzTimestamp(new Date(drawerFarmer.plannedEndMs))}
@@ -831,14 +665,14 @@ export function DashboardOverview({
                   </div>
                 ) : null}
 
-                <div className="p-4 rounded-xl bg-[#111827] border border-[#1E293B] space-y-3">
+                <div className="p-4 rounded-xl bg-surface border border-line space-y-3">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-2xl font-semibold font-mono tabular-nums text-white">
                       {formatM3(liveSeasonM3(drawerFarmer, nowMs))}{' '}
-                      <span className="text-sm font-normal text-sky-400">m³</span>
+                      <span className="text-sm font-normal text-sky-400">{t('m³')}</span>
                     </span>
                     <span className="text-xs font-mono tabular-nums text-slate-400">
-                      {formatM3(drawerFarmer.seasonalLimitM3)} m³ ({pct}%)
+                      {t('Limit')}: {limitText(drawerFarmer.seasonalLimitM3)}{drawerFarmer.seasonalLimitM3 > 0 && ` (${pct}%)`}
                     </span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
@@ -846,15 +680,15 @@ export function DashboardOverview({
                       className={`h-full rounded-full ${
                         pct >= 100 ? 'bg-rose-500' : pct >= 85 ? 'bg-amber-400' : 'bg-sky-400'
                       }`}
-                      style={{ width: `${pct}%` }}
+                      style={{ width: `${Math.min(100, pct)}%` }}
                     />
                   </div>
                   <div className="text-xs text-slate-400 flex flex-wrap gap-x-3 gap-y-1 pt-1">
-                    <span>Oqim: <strong className="text-sky-300 font-mono">{drawerFarmer.status === 'open' ? drawerFarmer.flowRateLps : 0} l/s</strong></span>
+                    <span>{t('Oqim')}: <strong className="text-sky-300 font-mono">{drawerFarmer.status === 'open' ? drawerFarmer.flowRateLps : 0} {t('l/s')}</strong></span>
                     <span>·</span>
-                    <span>{drawerFarmer.massif}</span>
+                    <span>{tData(drawerFarmer.massif)}</span>
                     <span>·</span>
-                    <span>{opName}</span>
+                    <span>{tName(opName)}</span>
                   </div>
                 </div>
 
@@ -866,8 +700,8 @@ export function DashboardOverview({
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: p.color || '#10B981' }}
                       />
-                      <span>{shortCropLabel(p.cropType)}</span>
-                      <span className="font-mono text-slate-400">{p.areaHa} ga</span>
+                      <span>{tData(shortCropLabel(p.cropType))}</span>
+                      <span className="font-mono text-slate-400">{haText(p.areaHa)}</span>
                     </span>
                   ))}
                 </div>
@@ -875,8 +709,8 @@ export function DashboardOverview({
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-slate-400">
                     {drawerPhotoPoints.length > 0
-                      ? 'Dala xaritasi va oxirgi sug‘orishda rasm olingan joylar'
-                      : 'Dala xaritasi'}
+                      ? t('Dala xaritasi va oxirgi sug‘orishda rasm olingan joylar')
+                      : t('Dala xaritasi')}
                   </div>
                   <FieldContourMap
                     farmer={drawerFarmer}
@@ -888,13 +722,13 @@ export function DashboardOverview({
                 </div>
 
                 <div className="space-y-2">
-                  <div className="text-xs font-semibold text-slate-400">Oxirgi harakatlar</div>
+                  <div className="text-xs font-semibold text-slate-400">{t('Oxirgi harakatlar')}</div>
                   {drawerFarmerActions.length === 0 ? (
                     <div className="text-xs text-slate-500 py-2">
-                      Bu dala bo‘yicha harakatlar hali yo‘q.
+                      {t('Bu dala bo‘yicha harakatlar hali yo‘q.')}
                     </div>
                   ) : (
-                    <div className="divide-y divide-[#1E293B] rounded-xl bg-[#111827] border border-[#1E293B] px-3.5">
+                    <div className="divide-y divide-line rounded-xl bg-surface border border-line px-3.5">
                       {drawerFarmerActions.map((act) => {
                         const proof = proofByAction.get(act.id);
                         return (
@@ -902,15 +736,15 @@ export function DashboardOverview({
                             key={act.id}
                             type="button"
                             onClick={() => setSelectedActionId(act.id)}
-                            className="w-full py-2.5 flex items-center gap-3 text-left text-xs hover:bg-[#172033]/50"
+                            className="w-full py-2.5 flex items-center gap-3 text-left text-xs hover:bg-elevated/50"
                           >
                             <span className="flex-1 min-w-0">
                               <span className="block text-slate-200 font-medium">
-                                {ACTION_LOOK[act.actionType].label} ·{' '}
-                                <span className="text-slate-400 font-normal">{act.reason}</span>
+                                {t(ACTION_LOOK[act.actionType].label)} ·{' '}
+                                <span className="text-slate-400 font-normal">{tData(act.reason)}</span>
                               </span>
                               <span className="block text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                                {formatUzTimestamp(new Date(act.createdAt))} · {act.operatorName}
+                                {formatUzTimestamp(new Date(act.createdAt))} · {tName(act.operatorName)}
                               </span>
                             </span>
                             {proof && (
@@ -929,14 +763,14 @@ export function DashboardOverview({
                 </div>
               </div>
 
-              <div className="p-4 border-t border-[#1E293B] flex items-center gap-2">
+              <div className="p-4 border-t border-line flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setPassportFarmerId(drawerFarmer.id)}
-                  className="h-10 px-3.5 rounded-lg bg-[#111827] hover:bg-[#172033] border border-[#1E293B] text-slate-100 font-medium text-xs inline-flex items-center justify-center gap-1.5 shrink-0"
+                  className="h-10 px-3.5 rounded-lg bg-surface hover:bg-elevated border border-line text-slate-100 font-medium text-xs inline-flex items-center justify-center gap-1.5 shrink-0"
                 >
                   <FileText className="w-4 h-4 text-sky-400" />
-                  Pasport (PDF)
+                  {t('Pasport (PDF)')}
                 </button>
                 {onNavigateSection && (
                   <button
@@ -947,7 +781,7 @@ export function DashboardOverview({
                     }}
                     className="flex-1 h-10 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-1.5"
                   >
-                    Fermerlar bo‘limida ochish
+                    {t('Fermerlar bo‘limida ochish')}
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 )}

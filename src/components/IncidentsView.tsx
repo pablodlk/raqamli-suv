@@ -1,12 +1,22 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { Clock, Plus, Siren, X } from 'lucide-react';
+import { useCallback, useMemo, useState, type FormEvent } from 'react';
+import { AlertTriangle, CheckCircle2, Clock, Plus, Siren, Wrench } from 'lucide-react';
 import { PAXTACHI_MASSIFS } from '../lib/crops';
 import { patchDocRecord, recordAuditLog, saveDocRecord } from '../lib/dataOps';
-import { formatM3, formatUzTimestamp } from '../lib/geo';
+import { formatM3, formatUzTimestamp, hasPlace } from '../lib/geo';
+import { t, tData, tName, useLang, type TextKey } from '../lib/i18n';
 import { sendTelegramAlert } from '../lib/serverSync';
-import type { Incident, IncidentStatus, IncidentTimelineEntry } from '../types';
+import type { Farmer, Incident, IncidentStatus, IncidentTimelineEntry } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useAuth } from './AuthProvider';
+import { DistrictMap } from './DistrictMap';
+import type { MapLabel } from './LeafletMap';
+import { Badge, BTN, BTN_PRIMARY, CARD, FIELD, Modal, Notice, SectionHead, Segments, StatCard, TH, type Tone } from './ui';
+
+const STATUS: Record<IncidentStatus, { label: TextKey; tone: Tone; color: string }> = {
+  in_progress: { label: 'Jarayonda', tone: 'rose', color: '#F43F5E' },
+  monitored: { label: 'Nazoratda', tone: 'amber', color: '#F59E0B' },
+  resolved: { label: 'Hal etildi', tone: 'emerald', color: '#10B981' },
+};
 
 interface IncidentsViewProps {
   data: WorkspaceData;
@@ -51,6 +61,8 @@ function getTimeline(inc: Incident): IncidentTimelineEntry[] {
 }
 
 export function IncidentsView({ data }: IncidentsViewProps) {
+  const lang = useLang();
+  const [filter, setFilter] = useState<'all' | IncidentStatus>('all');
   const { profile, isLocalSession } = useAuth();
   const [adding, setAdding] = useState(false);
   const [selectedId, setSelectedId] = useState<string>('');
@@ -62,9 +74,10 @@ export function IncidentsView({ data }: IncidentsViewProps) {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const activeCount = data.incidents.filter((i) => i.status === 'in_progress').length;
+  const activeCount = data.incidents.filter((i) => i.status !== 'resolved').length;
+  const newCount = data.incidents.filter((i) => i.status === 'in_progress').length;
   const resolvedList = data.incidents.filter((i) => i.status === 'resolved');
-  const totalSaved = data.incidents.reduce((s, i) => s + (i.savedVolumeM3 || 0), 0);
+  const plannedCount = data.incidents.filter((i) => i.kind === 'planned').length;
 
   const avgResolveMin = useMemo(() => {
     const durations: number[] = [];
@@ -128,7 +141,7 @@ export function IncidentsView({ data }: IncidentsViewProps) {
       setLocationLabel('');
       setReason('');
       setSavedVol('0');
-      setNotice(`${code} qayd etildi.`);
+      setNotice(t('{code} qayd etildi.', { code }));
     } finally {
       setSaving(false);
     }
@@ -171,7 +184,7 @@ export function IncidentsView({ data }: IncidentsViewProps) {
         at: nowLabel,
         label: 'Navbatchi brigada chaqirildi',
         actor: profile?.displayName ?? 'Dispetcher',
-        note: `${inc.massif} bo‘yicha favqulodda chiqish`,
+        note: inc.massif,
       },
     ];
     await patchDocRecord(isLocalSession, 'incidents', inc.id, {
@@ -203,212 +216,166 @@ export function IncidentsView({ data }: IncidentsViewProps) {
         `🚨 Navbatchi brigada chaqirildi!\n${inc.code}: ${inc.locationLabel} (${inc.massif})\nSabab: ${inc.reason}`,
         data.settings.telegramGroupId
       );
-      setNotice(res.ok ? 'Brigada chaqirildi va Telegramga yuborildi.' : `Brigada chaqirildi. ${res.message}`);
+      setNotice(
+        res.ok ? t('Brigada chaqirildi va Telegramga yuborildi.') : `${t('Brigada chaqirildi.')} ${tData(res.message)}`
+      );
     } else {
-      setNotice(`${inc.code} uchun navbatchi brigada chaqirildi.`);
+      setNotice(t('{code} uchun navbatchi brigada chaqirildi.', { code: inc.code }));
     }
   };
 
+  const shown = data.incidents.filter((i) => filter === 'all' || i.status === filter);
+  const countOf = (s: IncidentStatus) => data.incidents.filter((i) => i.status === s).length;
+
+  // An incident names its district, not a point, so the whole district is marked
+  const worst = useMemo(() => {
+    const m = new Map<string, { status: IncidentStatus; count: number }>();
+    for (const i of data.incidents) {
+      if (i.status === 'resolved') continue;
+      const known = m.get(i.massif);
+      m.set(i.massif, {
+        status: known?.status === 'in_progress' ? 'in_progress' : i.status,
+        count: (known?.count ?? 0) + 1,
+      });
+    }
+    return m;
+  }, [data.incidents]);
+  const colorOf = useCallback(
+    (f: Farmer) => {
+      const w = worst.get(f.massif);
+      return w ? STATUS[w.status].color : null;
+    },
+    [worst]
+  );
+  const labels = useMemo<MapLabel[]>(
+    () =>
+      [...worst].flatMap(([name, w]) => {
+        const fields = data.farmers.filter((f) => f.massif === name && hasPlace(f));
+        if (fields.length === 0) return [];
+        const mean = (pick: (f: Farmer) => number) => fields.reduce((s, f) => s + pick(f), 0) / fields.length;
+        return [
+          {
+            id: name,
+            at: { lat: mean((f) => f.lat), lng: mean((f) => f.lng) },
+            lines: [tData(name), t('{n} ta avariya', { n: w.count })],
+            color: STATUS[w.status].color,
+            selected: selectedIncident?.massif === name,
+          },
+        ];
+      }),
+    [data.farmers, lang, selectedIncident?.massif, worst]
+  );
+
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-semibold text-slate-100">Avariyalar va to‘xtatishlar</h2>
-        <button
-          type="button"
-          onClick={() => setAdding(true)}
-          className="h-9 px-3.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5"
-        >
+    <div className="max-w-[1840px] mx-auto space-y-5">
+      <SectionHead
+        title={t('Avariyalar va suv to‘xtatishlar')}
+        note={t('Nosozliklar, rejali to‘xtatishlar va ularni bartaraf etish')}
+      >
+        <button type="button" onClick={() => setAdding(true)} className={BTN_PRIMARY}>
           <Plus className="w-4 h-4" />
-          Yangi avariya
+          {t('Yangi avariya')}
         </button>
+      </SectionHead>
+
+      {notice && <Notice text={notice} onClose={() => setNotice(null)} />}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          title={t('Faol avariyalar')}
+          value={String(activeCount)}
+          note={t('Shundan {n} tasi hali nazoratga olinmagan', { n: newCount })}
+          icon={AlertTriangle}
+          tone={activeCount > 0 ? 'rose' : 'emerald'}
+        />
+        <StatCard
+          title={t('O‘rtacha bartaraf vaqti')}
+          value={avgResolveMin === null ? '—' : String(avgResolveMin)}
+          unit={avgResolveMin === null ? '' : t('daqiqa')}
+          note={t('Hal etilgan avariyalar bo‘yicha')}
+          icon={Clock}
+          tone="amber"
+        />
+        <StatCard
+          title={t('Tejalgan suv hajmi')}
+          value={`≈${formatM3(data.incidents.reduce((s, i) => s + (i.savedVolumeM3 || 0), 0))}`}
+          unit={t('m³')}
+          note={t('Hal etilgan avariyalar: {n} / {total}', { n: resolvedList.length, total: data.incidents.length })}
+          icon={CheckCircle2}
+          tone="emerald"
+        />
+        <StatCard
+          title={t('Rejali to‘xtatishlar')}
+          value={String(plannedCount)}
+          note={t('Ta’mir va tozalash ishlari')}
+          icon={Wrench}
+          tone="sky"
+        />
       </div>
 
-      {notice && (
-        <div className="px-3.5 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center justify-between gap-2">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)}>
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Faol avariya</div>
-          <div className="text-2xl font-semibold font-mono tabular-nums text-rose-400 mt-1">
-            {activeCount} ta
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">O‘rtacha bartaraf vaqti</div>
-          <div className="text-2xl font-semibold font-mono tabular-nums text-amber-400 mt-1">
-            {avgResolveMin !== null ? `${avgResolveMin} daq` : '—'}
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Hal etilganlar</div>
-          <div className="text-2xl font-semibold font-mono tabular-nums text-slate-100 mt-1">
-            {resolvedList.length} / {data.incidents.length}
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Tejalgan hajm</div>
-          <div className="text-2xl font-semibold font-mono tabular-nums text-emerald-400 mt-1">
-            {formatM3(totalSaved)} m³
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-8 bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
-                  <th className="py-2.5 px-4 font-medium">Kod</th>
-                  <th className="py-2.5 px-4 font-medium">Hudud / Sabab</th>
-                  <th className="py-2.5 px-4 font-medium">Holat</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Amal</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#1E293B]">
-                {data.incidents.map((inc) => {
-                  const isSel = selectedIncident?.id === inc.id;
-                  return (
-                    <tr
-                      key={inc.id}
-                      onClick={() => setSelectedId(inc.id)}
-                      className={`cursor-pointer transition-colors ${
-                        isSel ? 'bg-sky-500/10' : 'hover:bg-[#172033]/50'
-                      }`}
-                    >
-                      <td className="py-3 px-4 font-mono text-xs text-sky-400 whitespace-nowrap">
-                        <div>{inc.code}</div>
-                        <div className="text-[11px] text-slate-500">{inc.startedLabel}</div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="text-slate-100 font-medium">{inc.locationLabel}</div>
-                        <div className="text-xs text-slate-400">
-                          {inc.reason} · {inc.responsibleName}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
-                        <span
-                          className={
-                            inc.status === 'in_progress'
-                              ? 'text-rose-400'
-                              : inc.status === 'monitored'
-                                ? 'text-amber-400'
-                                : 'text-emerald-400'
-                          }
-                        >
-                          {inc.status === 'in_progress'
-                            ? 'Jarayonda'
-                            : inc.status === 'monitored'
-                              ? 'Nazoratda'
-                              : 'Hal etildi'}
-                        </span>
-                      </td>
-                      <td
-                        className="py-3 px-4 text-right whitespace-nowrap"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="inline-flex items-center gap-2.5">
-                          {inc.status !== 'resolved' && !inc.brigadeDispatched && (
-                            <button
-                              type="button"
-                              onClick={() => void dispatchBrigade(inc)}
-                              className="text-xs text-amber-400 hover:text-amber-300 font-medium"
-                            >
-                              Brigada
-                            </button>
-                          )}
-                          {inc.status === 'in_progress' && (
-                            <button
-                              type="button"
-                              onClick={() => void updateStatus(inc, 'monitored')}
-                              className="text-xs text-sky-400 hover:text-sky-300 font-medium"
-                            >
-                              Nazorat
-                            </button>
-                          )}
-                          {inc.status !== 'resolved' ? (
-                            <button
-                              type="button"
-                              onClick={() => void updateStatus(inc, 'resolved')}
-                              className="text-xs text-emerald-400 hover:text-emerald-300 font-medium"
-                            >
-                              Yopish
-                            </button>
-                          ) : (
-                            <span className="text-xs text-slate-600">—</span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {data.incidents.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="py-8 text-center text-xs text-slate-500">
-                      Avariyalar yo‘q.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <div className={`${CARD} xl:col-span-2 p-4 min-w-0`}>
+          <DistrictMap
+            title={t('Avariya bo‘lgan massivlar')}
+            note={t('Rang butun massivni ko‘rsatadi, avariyaning aniq nuqtasini emas')}
+            farmers={data.farmers}
+            colorOf={colorOf}
+            waterActions={data.waterActions}
+            labels={labels}
+            heightClass="h-[340px]"
+          />
         </div>
 
-        {/* Timeline & Brigade Panel */}
-        <div className="lg:col-span-4 bg-[#111827] border border-[#1E293B] rounded-xl p-4 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-sky-400" />
-              <span className="text-sm font-semibold text-slate-100">Xronologiya</span>
-            </div>
+        <div className={`${CARD} p-4 flex flex-col gap-4`}>
+          <div className="flex items-start justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-100">{t('Bartaraf etish xronologiyasi')}</h3>
             {selectedIncident && (
-              <span className="text-xs font-mono text-sky-400">{selectedIncident.code}</span>
+              <Badge tone={STATUS[selectedIncident.status].tone}>{t(STATUS[selectedIncident.status].label)}</Badge>
             )}
           </div>
-
           {!selectedIncident ? (
-            <div className="text-xs text-slate-500 py-6 text-center">
-              Xronologiyani ko‘rish uchun jadvaldan avariya tanlang.
-            </div>
+            <p className="py-10 text-center text-sm text-slate-400">{t('Avariyalar yo‘q.')}</p>
           ) : (
             <>
-              <div className="text-xs text-slate-300 space-y-0.5 pb-3 border-b border-[#1E293B]">
-                <div className="font-semibold text-slate-100">{selectedIncident.locationLabel}</div>
-                <div className="text-slate-400">{selectedIncident.massif}</div>
-                <div className="font-mono text-emerald-400 pt-1">
-                  Tejalgan hajm: {formatM3(selectedIncident.savedVolumeM3)} m³
+              <div className="text-sm">
+                <div className="font-semibold text-slate-100">{tData(selectedIncident.locationLabel)}</div>
+                <div className="text-xs text-slate-400">
+                  {selectedIncident.code} · {tData(selectedIncident.massif)}
                 </div>
-              </div>
-
-              <div className="space-y-3 relative pl-4 border-l border-[#1E293B]">
-                {getTimeline(selectedIncident).map((step, idx) => (
-                  <div key={`${step.at}-${idx}`} className="relative space-y-0.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-sky-400 border-2 border-[#111827] absolute -left-[21px] top-1" />
-                    <div className="text-xs font-medium text-slate-100">{step.label}</div>
-                    {step.note && <div className="text-xs text-slate-400">{step.note}</div>}
-                    <div className="text-[11px] font-mono text-slate-500">
-                      {step.at} · {step.actor}
-                    </div>
+                {selectedIncident.savedVolumeM3 > 0 && (
+                  <div className="text-xs text-slate-400">
+                    {t('Tejalgan hajm')}: ≈{formatM3(selectedIncident.savedVolumeM3)} {t('m³')}
                   </div>
-                ))}
+                )}
               </div>
-
+              <ol className="ml-1.5 pl-4 border-l border-line space-y-4 flex-1">
+                {getTimeline(selectedIncident).map((step, i, all) => (
+                  <li key={`${step.at}-${i}`} className="relative">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full absolute -left-[21.5px] top-1.5 ${
+                        i < all.length - 1
+                          ? 'bg-sky-500'
+                          : { rose: 'bg-rose-500', amber: 'bg-amber-500', emerald: 'bg-emerald-500', sky: '', slate: '' }[
+                              STATUS[selectedIncident.status].tone
+                            ]
+                      }`}
+                    />
+                    <div className="text-sm font-medium text-slate-100">{tData(step.label)}</div>
+                    {step.note && <div className="text-xs text-slate-300">{tData(step.note)}</div>}
+                    <div className="text-xs tabular-nums text-slate-400">
+                      {step.at} · {tName(step.actor)}
+                    </div>
+                  </li>
+                ))}
+              </ol>
               {selectedIncident.status !== 'resolved' && (
                 <button
                   type="button"
                   onClick={() => void dispatchBrigade(selectedIncident)}
-                  className="w-full h-9 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-semibold text-xs inline-flex items-center justify-center gap-1.5"
+                  className="w-full h-10 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-400 font-semibold text-sm inline-flex items-center justify-center gap-1.5"
                 >
                   <Siren className="w-4 h-4" />
-                  {selectedIncident.brigadeDispatched
-                    ? 'Brigadaga qayta signal'
-                    : 'Navbatchi brigadani chaqirish'}
+                  {selectedIncident.brigadeDispatched ? t('Brigadaga qayta signal') : t('Navbatchi brigadani chaqirish')}
                 </button>
               )}
             </>
@@ -416,70 +383,129 @@ export function IncidentsView({ data }: IncidentsViewProps) {
         </div>
       </div>
 
+      <div className={`${CARD} overflow-hidden`}>
+        <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-100">{t('Avariyalar jadvali')}</h3>
+          <Segments
+            value={filter}
+            onChange={setFilter}
+            items={[
+              { id: 'all', label: t('Barchasi'), count: data.incidents.length },
+              { id: 'in_progress', label: t('Jarayonda'), count: countOf('in_progress') },
+              { id: 'monitored', label: t('Nazoratda'), count: countOf('monitored') },
+              { id: 'resolved', label: t('Hal etildi'), count: countOf('resolved') },
+            ]}
+          />
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-xs text-slate-400 border-b border-line text-left">
+                <th className={TH}>{t('Kod')}</th>
+                <th className={TH}>{t('Hudud yoki kanal')}</th>
+                <th className={TH}>{t('Sabab')}</th>
+                <th className={TH}>{t('Mas’ul')}</th>
+                <th className={TH}>{t('Boshlangan')}</th>
+                <th className={TH}>{t('Holati')}</th>
+                <th className={TH} />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {shown.map((inc) => (
+                <tr
+                  key={inc.id}
+                  onClick={() => setSelectedId(inc.id)}
+                  className={`cursor-pointer transition-colors ${
+                    selectedIncident?.id === inc.id ? 'bg-sky-500/10' : 'hover:bg-elevated/50'
+                  }`}
+                >
+                  <td className="py-3 px-4 font-medium text-sky-400 tabular-nums whitespace-nowrap">{inc.code}</td>
+                  <td className="py-3 px-4">
+                    <div className="font-medium text-slate-100">{tData(inc.locationLabel)}</div>
+                    <div className="text-xs text-slate-400">{tData(inc.massif)}</div>
+                  </td>
+                  <td className="py-3 px-4">
+                    <div className="text-slate-200">{tData(inc.reason)}</div>
+                    <div className="text-xs text-slate-400">
+                      {inc.kind === 'planned' ? t('Rejali to‘xtatish') : t('Favqulodda avariya')}
+                    </div>
+                  </td>
+                  <td className="py-3 px-4 whitespace-nowrap">
+                    <div className="text-slate-200">{tName(inc.responsibleName)}</div>
+                    <div className="text-xs text-slate-400">#{inc.tabletId}</div>
+                  </td>
+                  <td className="py-3 px-4 text-xs tabular-nums text-slate-300 whitespace-nowrap">{inc.startedLabel}</td>
+                  <td className="py-3 px-4">
+                    <Badge tone={STATUS[inc.status].tone}>{t(STATUS[inc.status].label)}</Badge>
+                  </td>
+                  <td className="py-3 px-4 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex justify-end gap-2">
+                      {inc.status === 'in_progress' && (
+                        <button type="button" onClick={() => void updateStatus(inc, 'monitored')} className={BTN}>
+                          {t('Nazoratga olish')}
+                        </button>
+                      )}
+                      {inc.status !== 'resolved' && (
+                        <button type="button" onClick={() => void updateStatus(inc, 'resolved')} className={BTN}>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          {t('Hal etildi')}
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {shown.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-sm text-slate-400">
+                    {t('Avariyalar yo‘q.')}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {adding && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleAdd}
-            className="w-full max-w-md bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-slate-100">Yangi avariya / to‘xtatish</h3>
-              <button type="button" onClick={() => setAdding(false)}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
+        <Modal title={t('Yangi avariya yoki to‘xtatish')} onClose={() => setAdding(false)}>
+          <form onSubmit={handleAdd} className="space-y-3 text-xs text-slate-400">
+            <label className="block space-y-1">
+              <span>{t('Hudud yoki kanal')}</span>
+              <input required value={locationLabel} onChange={(e) => setLocationLabel(e.target.value)} className={FIELD} />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span>{t('Hudud')}</span>
+                <select value={massif} onChange={(e) => setMassif(e.target.value)} className={FIELD}>
+                  {PAXTACHI_MASSIFS.map((m) => (
+                    <option key={m} value={m}>
+                      {tData(m)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span>{t('Turi')}</span>
+                <select value={kind} onChange={(e) => setKind(e.target.value as 'outage' | 'planned')} className={FIELD}>
+                  <option value="outage">{t('Favqulodda avariya')}</option>
+                  <option value="planned">{t('Rejali to‘xtatish')}</option>
+                </select>
+              </label>
             </div>
-            <input
-              required
-              value={locationLabel}
-              onChange={(e) => setLocationLabel(e.target.value)}
-              placeholder="Hudud yoki kanal (masalan: Ziyovuddin PK-42)"
-              className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-            />
-            <div className="grid grid-cols-2 gap-2.5">
-              <select
-                value={massif}
-                onChange={(e) => setMassif(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-              >
-                {PAXTACHI_MASSIFS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={kind}
-                onChange={(e) => setKind(e.target.value as 'outage' | 'planned')}
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-              >
-                <option value="outage">Favqulodda avariya</option>
-                <option value="planned">Rejali to‘xtatish</option>
-              </select>
-            </div>
-            <input
-              required
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Sabab (elektr o‘chdi, nasos ta’miri...)"
-              className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-            />
-            <input
-              type="number"
-              min="0"
-              value={savedVol}
-              onChange={(e) => setSavedVol(e.target.value)}
-              placeholder="Tejalgan hajm (m³)"
-              className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-            />
-            <button
-              type="submit"
-              disabled={saving}
-              className="w-full h-10 rounded-lg bg-sky-500 text-slate-950 font-semibold text-sm"
-            >
-              {saving ? 'Saqlanmoqda...' : 'Saqlash'}
+            <label className="block space-y-1">
+              <span>{t('Sabab')}</span>
+              <input required value={reason} onChange={(e) => setReason(e.target.value)} className={FIELD} />
+            </label>
+            <label className="block space-y-1">
+              <span>{t('Tejalgan hajm')}, {t('m³')}</span>
+              <input type="number" min="0" value={savedVol} onChange={(e) => setSavedVol(e.target.value)} className={FIELD} />
+            </label>
+            <button type="submit" disabled={saving} className={`${BTN_PRIMARY} w-full`}>
+              {saving ? t('Saqlanmoqda...') : t('Saqlash')}
             </button>
           </form>
-        </div>
+        </Modal>
       )}
     </div>
   );

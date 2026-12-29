@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
+import { t } from '../lib/i18n';
 
 /** Live camera QR reader. `onResult` is called once with the decoded text. */
 export function QrScanner({ onResult }: { onResult: (text: string) => void }) {
@@ -40,7 +41,7 @@ export function QrScanner({ onResult }: { onResult: (text: string) => void }) {
           audio: false,
         });
         if (!active || !videoRef.current) {
-          opened.getTracks().forEach((t) => t.stop());
+          opened.getTracks().forEach((track) => track.stop());
           return;
         }
         stream = opened;
@@ -48,7 +49,7 @@ export function QrScanner({ onResult }: { onResult: (text: string) => void }) {
         await videoRef.current.play();
         scan();
       } catch {
-        if (active) setError('Kamera ochilmadi. Kontur raqamini qo‘lda kiriting.');
+        if (active) setError(t('Kamera ochilmadi. Kontur raqamini qo‘lda kiriting.'));
       }
     };
     void startCamera();
@@ -56,7 +57,7 @@ export function QrScanner({ onResult }: { onResult: (text: string) => void }) {
     return () => {
       active = false;
       window.clearTimeout(timer);
-      stream?.getTracks().forEach((t) => t.stop());
+      stream?.getTracks().forEach((track) => track.stop());
     };
   }, []);
 
@@ -64,7 +65,7 @@ export function QrScanner({ onResult }: { onResult: (text: string) => void }) {
   return (
     <div className="space-y-1.5">
       <video ref={videoRef} playsInline muted className="w-full max-h-72 rounded-lg bg-black object-cover" />
-      <div className="text-xs text-slate-400 text-center">QR-kodni kameraga tuting</div>
+      <div className="text-xs text-slate-400 text-center">{t('QR-kodni kameraga tuting')}</div>
     </div>
   );
 }

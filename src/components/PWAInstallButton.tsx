@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Download, Share, X } from 'lucide-react';
+import { t } from '../lib/i18n';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export function PWAInstallButton() {
@@ -17,7 +18,7 @@ export function PWAInstallButton() {
         title="Ilovani planshet ekraniga o‘rnatish"
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden sm:inline">O‘rnatish</span>
+        <span className="hidden sm:inline">{t('O‘rnatish')}</span>
       </button>
     );
   }
@@ -28,16 +29,16 @@ export function PWAInstallButton() {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="h-9 px-3 rounded-lg bg-[#111827] hover:bg-[#172033] border border-emerald-500/50 text-emerald-300 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          className="h-9 px-3 rounded-lg bg-surface hover:bg-elevated border border-emerald-500/50 text-emerald-300 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
           title="iPad / iPhone ekraniga qo‘shish"
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">O‘rnatish</span>
+          <span className="hidden sm:inline">{t('O‘rnatish')}</span>
         </button>
 
         {showIOSGuide && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-            <div className="w-full max-w-sm rounded-2xl bg-[#111827] border border-[#1E293B] p-5 space-y-4 shadow-2xl">
+            <div className="w-full max-w-sm rounded-2xl bg-surface border border-line p-5 space-y-4 shadow-2xl">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-base font-bold text-white">
                   iPad / iPhone ga o‘rnatish

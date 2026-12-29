@@ -66,7 +66,7 @@ function buildIrrigations(farmer: Farmer, actions: WaterAction[], now: number): 
     current.endMs = at;
     // volumeM3 of an action is the season reading at that moment
     if (startVolume !== null) current.volumeM3 = Math.max(0, a.volumeM3 - startVolume);
-    current.state = a.actionType === 'open' ? 'running' : a.actionType === 'pause' ? 'paused' : 'done';
+    current.state = a.actionType === 'close' ? 'done' : a.actionType === 'pause' ? 'paused' : 'running';
     if (a.actionType === 'close') current = null;
   }
 
@@ -155,4 +155,15 @@ export function summarizeIrrigation(
 /** Nothing in the period, and for the whole season no recorded water either. */
 export function isNotIrrigated(row: FarmerIrrigation): boolean {
   return row.count === 0 && row.volumeM3 <= 0;
+}
+
+export type RoundState = 'done' | 'now' | 'waiting';
+
+/** Where a field stands with its n-th irrigation of the season; `row` must be a season summary. */
+export function roundState(row: FarmerIrrigation, n: number): { state: RoundState; irrigation?: Irrigation } {
+  if (n > row.count) return { state: 'waiting' };
+  // Newest first; the oldest ones may be counted by the server but no longer kept in detail
+  const irrigation = row.irrigations[row.count - n];
+  const unfinished = n === row.count && irrigation !== undefined && irrigation.state !== 'done';
+  return { state: unfinished ? 'now' : 'done', irrigation };
 }

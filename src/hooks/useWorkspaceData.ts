@@ -23,11 +23,13 @@ import {
   subscribeServerWorkspaceStream,
 } from '../lib/serverSync';
 import { localDateIso } from '../lib/geo';
+import { isDemoOperator } from '../lib/demoData';
 import { usePolledJson } from './usePolledJson';
 import { flushOutbox, hasPendingOps, setOutboxOwner } from '../lib/outbox';
 import type {
   AuditLog,
   Farmer,
+  FlowCorrection,
   Hydropost,
   Incident,
   IrrigationSchedule,
@@ -49,6 +51,7 @@ export interface WorkspaceData {
   notifications: NotificationMessage[];
   auditLogs: AuditLog[];
   schedules: IrrigationSchedule[];
+  corrections: FlowCorrection[];
   settings: SystemSettings;
   loading: boolean;
   error: string | null;
@@ -66,6 +69,7 @@ export function useWorkspaceData(): WorkspaceData {
   const [notifications, setNotifications] = useState<NotificationMessage[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [schedules, setSchedules] = useState<IrrigationSchedule[]>([]);
+  const [corrections, setCorrections] = useState<FlowCorrection[]>([]);
   const [settings, setSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +88,7 @@ export function useWorkspaceData(): WorkspaceData {
     setNotifications(snap.notifications);
     setAuditLogs(snap.auditLogs);
     setSchedules(snap.schedules ?? []);
+    setCorrections(snap.corrections);
     setSettings(snap.settings);
     setError(null);
     setLoading(false);
@@ -141,7 +146,7 @@ export function useWorkspaceData(): WorkspaceData {
             remote = await seedServerWorkspace(loadLocalWorkspace());
           }
           if (remote && !(await hasPendingOps()) && active) {
-            saveLocalWorkspace({ ...remote, schedules: remote.schedules ?? [] });
+            saveLocalWorkspace({ ...remote, schedules: remote.schedules ?? [], corrections: remote.corrections ?? [] });
           }
         } catch {
           // Offline / transient network error — keep cached localStorage state
@@ -322,8 +327,8 @@ export function useWorkspaceData(): WorkspaceData {
     const byUid = new Map((presence ?? []).map((p) => [p.uid, p]));
     return operators.map((op) => {
       const live = byUid.get(op.uid);
-      return {
-        ...op,
+      // Invented operators have no tablet; the sample's own status is shown for them
+      const reported = !live && isDemoOperator(op.uid) ? {} : {
         // Only what the tablet itself reported; unknown stays unknown
         batteryPercent: live?.batteryPercent ?? undefined,
         isOnline: live?.isOnline ?? false,
@@ -332,6 +337,10 @@ export function useWorkspaceData(): WorkspaceData {
         lastLat: live?.lat ?? undefined,
         lastLng: live?.lng ?? undefined,
         lastSyncAt: live ? new Date(live.lastSeen).toISOString() : undefined,
+      };
+      return {
+        ...op,
+        ...reported,
         todayActionsCount: waterActions.filter(
           (a) => a.operatorUid === op.uid && localDateIso(new Date(a.createdAt)) === today
         ).length,
@@ -357,6 +366,7 @@ export function useWorkspaceData(): WorkspaceData {
     notifications: ownNotifications,
     auditLogs,
     schedules,
+    corrections,
     settings,
     loading,
     error,

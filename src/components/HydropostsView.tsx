@@ -1,219 +1,179 @@
 import { useMemo, useState } from 'react';
-import {
-  Legend,
-  Line,
-  LineChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import { patchDocRecord } from '../lib/dataOps';
-import { formatM3 } from '../lib/geo';
+import { CircleDot, Droplets, TriangleAlert, Waves } from 'lucide-react';
+import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { balanceTotals, lossNorm, waterBalance } from '../lib/balance';
+import { canalState, isMainCanal, mainState } from '../lib/canals';
+import { formatLps, formatM3, formatUzTimestamp } from '../lib/geo';
+import { t, tData, tName } from '../lib/i18n';
 import { fetchHistory } from '../lib/serverSync';
 import { usePolledJson } from '../hooks/usePolledJson';
-import type { Hydropost } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useAuth } from './AuthProvider';
+import { CanalReportCard } from './CanalReportCard';
+import { CanalChiefsCard, currentChiefs } from './CanalChiefsCard';
+import { CANAL_LOOK, CanalScheme } from './CanalScheme';
+import { MainCanalModal } from './MainCanalModal';
+import { BTN_PRIMARY, CARD, SectionHead, Segments, StatCard } from './ui';
+import { CanalDetail, WaterBalanceCard } from './WaterBalanceCard';
 
-const LINE_COLORS = ['#0EA5E9', '#10B981', '#F59E0B', '#A855F7', '#EC4899', '#84CC16'];
+const AXIS = { stroke: '#8294AB', fontSize: 11, tickLine: false } as const;
+const DOT = { open: 'bg-[var(--series-1)]', paused: 'bg-amber-500', idle: 'border border-slate-500' };
 
-interface HydropostsViewProps {
-  data: WorkspaceData;
-}
-
-export function HydropostsView({ data }: HydropostsViewProps) {
-  const { isDispatcherOrAdmin, isLocalSession } = useAuth();
-  const [editing, setEditing] = useState<Hydropost | null>(null);
-  const [gatePct, setGatePct] = useState(50);
-
-  const totalFlow = data.hydroposts.reduce((s, h) => s + (h.flowRateLps || 0), 0);
-  const avgPressure =
-    data.hydroposts.length > 0
-      ? (
-          data.hydroposts.reduce((s, h) => s + (h.pressureBar || 0), 0) /
-          data.hydroposts.length
-        ).toFixed(1)
-      : '0.0';
-  const alerts = data.hydroposts.filter((h) => h.status !== 'normal').length;
+export function HydropostsView({ data }: { data: WorkspaceData }) {
+  const { isAdmin } = useAuth();
+  const [openId, setOpenId] = useState('');
+  const [chief, setChief] = useState('');
+  const chiefs = currentChiefs(data);
+  const ofChief = <T extends { post: { responsibleUid?: string } }>(list: T[]) => list.filter((r) => !chief || r.post.responsibleUid === chief);
+  const rows = waterBalance(data.hydroposts, data.farmers, lossNorm(data.settings));
+  const main = rows.find((r) => isMainCanal(r.post));
+  const canals = rows.filter((r) => r.post.canalNo);
+  const { lost } = balanceTotals(canals);
+  const short = canals.filter((r) => r.state === 'missing');
+  const count = { open: 0, paused: 0, idle: 0 };
+  for (const r of canals) count[canalState(r.post)] += 1;
+  const shown = { open: 0, paused: 0, idle: 0 };
+  for (const r of ofChief(canals)) shown[canalState(r.post)] += 1;
+  const chosen = rows.find((r) => r.post.id === openId);
 
   const history = usePolledJson(fetchHistory, 60_000);
+  const mainId = main?.post.id ?? '';
   const flowChart = useMemo(() => {
     const since = Date.now() - 24 * 3_600_000;
     return (history ?? [])
       .filter((p) => p.t >= since)
       .map((p) => ({
-        t: `${String(new Date(p.t).getHours()).padStart(2, '0')}:${String(new Date(p.t).getMinutes()).padStart(2, '0')}`,
-        ...p.hp,
+        t: formatUzTimestamp(new Date(p.t)).slice(-5),
+        arrived: p.hp[mainId] ?? 0,
+        given: Object.entries(p.hp).reduce((s, [id, v]) => s + (id === mainId ? 0 : v), 0),
       }));
-  }, [history]);
+  }, [history, mainId]);
 
-  const saveGate = async () => {
-    if (!editing) return;
-    const nextFlow = Math.round((editing.maxFlowRateLps * gatePct) / 100);
-    const nextStatus: Hydropost['status'] =
-      gatePct >= 90 ? 'critical' : gatePct >= 75 ? 'warning' : 'normal';
-    await patchDocRecord(isLocalSession, 'hydroposts', editing.id, {
-      gateOpenPercent: gatePct,
-      flowRateLps: nextFlow,
-      status: nextStatus,
-      updatedAt: new Date().toISOString(),
-    });
-    setEditing(null);
-  };
+  if (!main) return null;
+  const state = mainState(main.arrived, main.missing);
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Umumiy oqim</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-sky-400 mt-1">
-            {formatM3(totalFlow)} l/sek
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Faol gidropostlar</div>
-          <div className="text-xl font-bold font-mono tabular-nums mt-1">
-            {data.hydroposts.length} ta
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">O‘rtacha bosim</div>
-          <div className="text-xl font-bold font-mono tabular-nums mt-1">
-            {avgPressure} bar
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Ogohlantirishlar</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-amber-400 mt-1">
-            {alerts} ta
-          </div>
-        </div>
+    <div className="max-w-[1840px] mx-auto space-y-5">
+      <SectionHead title={t('Suv nazorati va kanallar')} note={t('Bosh kanaldan 90 ta kanalga qancha suv ketdi va qancha qoldi')}>
+        {isAdmin && (
+          <button type="button" onClick={() => setOpenId(main.post.id)} className={BTN_PRIMARY}>
+            <Waves className="w-4 h-4" />
+            {t('Bosh kanal suvini kiritish')}
+          </button>
+        )}
+      </SectionHead>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          title={t('Bosh kanalga keldi')}
+          value={formatLps(main.arrived)}
+          unit={t('l/s')}
+          note={
+            main.post.measuredAt
+              ? `${formatUzTimestamp(new Date(main.post.measuredAt))} · ${tName(main.post.measuredBy ?? '')}`
+              : t('Hali kiritilmagan')
+          }
+          icon={Waves}
+          tone="sky"
+        />
+        <StatCard
+          title={t('Kanallarga berildi')}
+          value={formatLps(main.nextLps)}
+          unit={t('l/s')}
+          note={t('{n} ta kanalda suv ochiq', { n: count.open })}
+          icon={Droplets}
+          tone="sky"
+        />
+        <StatCard
+          title={t('Bosh kanalda qoldi')}
+          value={formatLps(main.missing)}
+          unit={t('l/s')}
+          note={
+            state === 'over'
+              ? t('Kanallarga kelganidan ko‘p suv yozilgan')
+              : state === 'low'
+                ? t('Suv oz qoldi')
+                : t('Kelgan suvning {n}% i', { n: Math.max(0, main.pct) })
+          }
+          icon={CircleDot}
+          tone={state === 'over' ? 'rose' : state === 'low' ? 'amber' : 'emerald'}
+        />
+        <StatCard
+          title={t('Kanallarda topilmadi')}
+          value={formatLps(lost)}
+          unit={t('l/s')}
+          note={short.length > 0 ? `${t('Me’yordan ko‘p')}: ${short.map((r) => tData(r.post.name)).join(', ')}` : t('Me’yorda')}
+          icon={TriangleAlert}
+          tone={short.length > 0 ? 'rose' : 'emerald'}
+        />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-100">Kanallar va shlyuzlar sxemasi</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {data.hydroposts.map((hp) => (
-              <div
-                key={hp.id}
-                className={`p-3.5 rounded-xl bg-[#0B1120] border space-y-2 ${
-                  hp.status === 'critical'
-                    ? 'border-rose-500/50'
-                    : hp.status === 'warning'
-                      ? 'border-amber-500/50'
-                      : 'border-[#1E293B]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-100">{hp.name}</span>
-                  <span className="text-[11px] font-mono text-sky-400">{hp.code}</span>
-                </div>
-                <div className="flex justify-between text-xs font-mono tabular-nums text-slate-300">
-                  <span>{hp.flowRateLps} l/sek</span>
-                  <span>{hp.waterLevelCm} sm</span>
-                  <span>{hp.pressureBar} bar</span>
-                </div>
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px] text-slate-400">
-                    <span>Shlyuz ochiqligi</span>
-                    <span className="font-mono">{hp.gateOpenPercent}%</span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-[#1E293B] overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${
-                        hp.status === 'critical'
-                          ? 'bg-rose-500'
-                          : hp.status === 'warning'
-                            ? 'bg-amber-500'
-                            : 'bg-emerald-500'
-                      }`}
-                      style={{ width: `${hp.gateOpenPercent}%` }}
-                    />
-                  </div>
-                </div>
-                {isDispatcherOrAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditing(hp);
-                      setGatePct(hp.gateOpenPercent);
-                    }}
-                    className="text-xs text-sky-400 hover:text-sky-300 font-medium"
-                  >
-                    Shlyuzni sozlash
-                  </button>
-                )}
-              </div>
-            ))}
+      <div className={`${CARD} min-w-0 p-4 space-y-3`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-100">{t('Kanallar sxemasi')}</h3>
+            <p className="text-xs text-slate-400">{t('Kanalni bosing: qaysi fermerga qancha suv ketayotgani chiqadi')}</p>
           </div>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">
+            {(['open', 'paused', 'idle'] as const).map((s) => (
+              <li key={s} className="inline-flex items-center gap-1.5">
+                <span className={`w-3 h-3 rounded-sm ${DOT[s]}`} />
+                {t(CANAL_LOOK[s].label)}: <strong className="tabular-nums text-slate-50">{shown[s]}</strong>
+              </li>
+            ))}
+          </ul>
         </div>
+        {chiefs.length > 0 && (
+          <Segments
+            value={chief}
+            onChange={setChief}
+            items={[{ id: '', label: t('Barcha boshliqlar'), count: canals.length }, ...chiefs.map((c) => ({ id: c.uid, label: tName(c.name), count: c.canals.length }))]}
+          />
+        )}
+        <CanalScheme main={main} canals={canals} chiefUid={chief} onSelect={setOpenId} />
+      </div>
 
-        <div className="lg:col-span-5 bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-100">24 soatlik oqim (l/sek)</div>
-          <div className="h-64">
+      <CanalReportCard data={data} chief={chief} chiefs={chiefs} onChief={setChief} />
+      <CanalChiefsCard data={data} />
+      <WaterBalanceCard data={data} rows={ofChief(canals)} onOpen={setOpenId} />
+
+      <div className={`${CARD} p-4 space-y-3`}>
+        <div>
+          <h3 className="text-sm font-semibold text-slate-100">{t('24 soatlik oqim')}</h3>
+          <p className="text-xs text-slate-400">{t('Bosh kanalga kelgan va kanallarga berilgan suv, l/s')}</p>
+        </div>
+        <div className="h-64">
+          {!flowChart.some((p) => p.arrived > 0 || p.given > 0) ? (
+            <div className="h-full flex items-center justify-center text-center text-sm text-slate-400 px-6">
+              {t('Ko‘rsatkichlar har soatda yoziladi; grafik asta-sekin to‘ladi.')}
+            </div>
+          ) : (
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={flowChart}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
-                <XAxis dataKey="t" stroke="#64748B" fontSize={12} />
-                <YAxis stroke="#64748B" fontSize={12} />
+              <LineChart data={flowChart} margin={{ top: 6, right: 16, left: -12 }}>
+                <CartesianGrid stroke="#8294AB" strokeOpacity={0.2} vertical={false} />
+                <XAxis dataKey="t" minTickGap={28} {...AXIS} />
+                <YAxis axisLine={false} {...AXIS} />
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#1E293B',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                  }}
+                  formatter={(value) => `${formatM3(Number(value))} ${t('l/s')}`}
+                  contentStyle={{ backgroundColor: 'var(--color-panel)', borderColor: 'var(--color-line)', borderRadius: '10px', fontSize: '12px' }}
+                  itemStyle={{ color: 'var(--color-ink)' }}
+                  labelStyle={{ color: 'var(--color-ink)', fontWeight: 600 }}
                 />
-                <Legend wrapperStyle={{ fontSize: '11px' }} />
-                {data.hydroposts.map((hp, idx) => (
-                  <Line
-                    key={hp.id}
-                    type="monotone"
-                    dataKey={hp.id}
-                    name={hp.code}
-                    stroke={LINE_COLORS[idx % LINE_COLORS.length]}
-                    strokeWidth={2}
-                    dot={flowChart.length < 4}
-                  />
-                ))}
+                <Legend wrapperStyle={{ fontSize: '12px' }} formatter={(label) => <span style={{ color: 'var(--color-ink)' }}>{label}</span>} />
+                <Line isAnimationActive={false} dataKey="arrived" name={t('Keldi')} stroke="var(--series-1)" strokeWidth={2} dot={flowChart.length < 4} />
+                <Line isAnimationActive={false} dataKey="given" name={t('Kanallarga berildi')} stroke="var(--series-2)" strokeWidth={2} dot={flowChart.length < 4} />
               </LineChart>
             </ResponsiveContainer>
-          </div>
+          )}
         </div>
       </div>
 
-      {editing && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-4">
-            <div className="text-sm font-semibold text-slate-100">{editing.name}</div>
-            <div className="space-y-2">
-              <div className="flex justify-between text-xs text-slate-300">
-                <span>Shlyuz ochiqligi</span>
-                <span className="font-mono text-sky-400">{gatePct}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={gatePct}
-                onChange={(e) => setGatePct(Number(e.target.value))}
-                className="w-full accent-sky-500"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => void saveGate()} className="h-10 rounded-lg bg-sky-500 text-slate-950 font-semibold text-sm">
-                Saqlash
-              </button>
-              <button type="button" onClick={() => setEditing(null)} className="h-10 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-200 text-sm">
-                Bekor
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {chosen &&
+        (isMainCanal(chosen.post) ? (
+          <MainCanalModal data={data} balance={chosen} onClose={() => setOpenId('')} />
+        ) : (
+          <CanalDetail key={chosen.post.id} data={data} balance={chosen} onClose={() => setOpenId('')} />
+        ))}
     </div>
   );
 }

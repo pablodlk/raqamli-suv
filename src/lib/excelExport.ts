@@ -6,6 +6,14 @@ import type {
   WaterAction,
 } from '../types';
 import { formatCropSplitSummary } from './crops';
+import { liveSeasonM3, roundState, type FarmerIrrigation } from './irrigation';
+
+const ACTION_NAME: Record<WaterAction['actionType'], string> = {
+  open: 'Ochildi',
+  pause: 'To‘xtatildi',
+  close: 'Yopildi',
+  measure: 'Qayta o‘lchandi',
+};
 
 function todayTag(): string {
   return localDateIso();
@@ -15,20 +23,34 @@ export function exportFullReportXlsx(params: {
   farmers: Farmer[];
   waterActions: WaterAction[];
   schedules: IrrigationSchedule[];
+  /** Season summaries by farmer; adds the water of every irrigation to the farmers' sheet. */
+  irrigation?: Map<string, FarmerIrrigation>;
   filenamePrefix?: string;
 }): void {
   const wb = XLSX.utils.book_new();
+  const now = Date.now();
+  const most = Math.max(0, ...params.farmers.map((f) => params.irrigation?.get(f.id)?.count ?? 0));
+  const rounds = (f: Farmer) => {
+    const row = params.irrigation?.get(f.id);
+    return Object.fromEntries(
+      Array.from({ length: most }, (_, i) => {
+        const volume = row ? roundState(row, i + 1).irrigation?.volumeM3 : undefined;
+        return [`${i + 1}-suv (m³)`, volume == null ? '' : Math.round(volume)];
+      })
+    );
+  };
 
   const farmersRows = params.farmers.map((f) => ({
     'Fermer F.I.Sh.': f.name,
     'Xo‘jalik nomi': f.farmName,
     Kontur: f.contourNumber,
     Massiv: f.massif,
-    'Maydon (ga)': f.areaHa,
+    'Maydon (ga)': f.areaHa || '',
     Ekinlar: formatCropSplitSummary(f),
-    'Sarflangan (m³)': Math.round(f.usedM3),
-    'Mavsumiy limit (m³)': Math.round(f.seasonalLimitM3),
-    'Qoldiq (m³)': Math.max(0, Math.round(f.seasonalLimitM3 - f.usedM3)),
+    ...rounds(f),
+    'Sarflangan (m³)': Math.round(liveSeasonM3(f, now)),
+    'Mavsumiy limit (m³)': Math.round(f.seasonalLimitM3) || '',
+    'Qoldiq (m³)': f.seasonalLimitM3 > 0 && Math.max(0, Math.round(f.seasonalLimitM3 - liveSeasonM3(f, now))) || '',
     Holat:
       f.status === 'open'
         ? 'Ochiq'
@@ -37,7 +59,7 @@ export function exportFullReportXlsx(params: {
           : f.status === 'over_limit'
             ? 'Limitdan oshdi'
             : 'Yopilgan',
-    'Mas’ul xodim': f.assignedOperatorName,
+    'Mas’ul xodim': [f.assignedOperatorName, f.secondOperatorName].filter(Boolean).join(', '),
     Planshet: f.assignedTabletId,
   }));
   const wsFarmers = XLSX.utils.json_to_sheet(farmersRows);
@@ -49,12 +71,8 @@ export function exportFullReportXlsx(params: {
       Fermer: a.farmerName,
       Kontur: a.contourNumber,
       Massiv: a.massif,
-      Amal:
-        a.actionType === 'open'
-          ? 'Ochildi'
-          : a.actionType === 'pause'
-            ? 'To‘xtatildi'
-            : 'Yopildi',
+      Amal: ACTION_NAME[a.actionType],
+      'Oqim (l/s)': a.flowRateLps || '',
       'Hajm (m³)': Number(a.volumeM3.toFixed(1)),
       Sabab: a.reason,
       Xodim: a.operatorName,
@@ -184,4 +202,11 @@ export function exportFieldsReportXlsx(
     XLSX.utils.book_append_sheet(wb, list, 'Sug‘orishlar');
   }
   XLSX.writeFile(wb, `paxtachi-sugorish-${todayTag()}.xlsx`);
+}
+
+/** One plain sheet from ready rows; the keys become the column titles. */
+export function exportRowsXlsx(fileName: string, sheetName: string, rows: Record<string, string | number>[]): void {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), sheetName);
+  XLSX.writeFile(wb, `${fileName}-${todayTag()}.xlsx`);
 }

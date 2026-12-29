@@ -10,6 +10,19 @@ import {
   type AutomationState,
   type TelegramResult,
 } from './server/automation.ts';
+import { MAX_FLOW_LPS, postStatus } from './src/lib/balance.ts';
+import { CANAL_COUNT, canalPatch, ensureCanals, needsPhoto, populationPart } from './src/lib/canals.ts';
+import type { CanalLogEntry, CanalShare, Hydropost } from './src/types.ts';
+import { canalLogEntry, followPosts, logSince } from './server/canalLog.ts';
+import { farmerNames, fieldFromTablet, isNewPlace } from './server/fieldEntry.ts';
+import {
+  addCorrection,
+  decideCorrection,
+  prepareCorrection,
+  type CorrectionLists,
+  type CorrectionRequest,
+} from './src/lib/corrections.ts';
+import { createPasswordVault, newLogin, newPassword } from './server/credentials.ts';
 import { BACKUP_FORMAT, backupStamp, parseBackup, withoutSamples } from './server/backup.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -20,7 +33,9 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR?.trim() || path.join(ROOT_DIR
 const WORKSPACE_FILE = path.resolve(DATA_DIR, 'workspace.json');
 const ACCOUNTS_FILE = path.resolve(DATA_DIR, 'accounts.json');
 const AUTOMATION_FILE = path.resolve(DATA_DIR, 'automation.json');
+const CANAL_LOG_FILE = path.resolve(DATA_DIR, 'canal-log.json');
 const PHOTOS_DIR = path.resolve(DATA_DIR, 'photos');
+const vault = createPasswordVault(path.resolve(DATA_DIR, 'passwords.key'));
 const COOKIE_NAME = 'oqava_session';
 
 function ensureSafeDataPath(target: string): string {
@@ -131,6 +146,8 @@ interface StoredAccount {
   uid: string;
   login: string;
   passwordHash: string;
+  /** Encrypted copy for the list the administrator hands out. */
+  passwordSealed?: string;
   displayName: string;
   role: UserRole;
   tabletId: string;
@@ -159,6 +176,7 @@ interface ServerWorkspaceSnapshot {
   notifications: WorkspaceRecord[];
   auditLogs: WorkspaceRecord[];
   schedules: WorkspaceRecord[];
+  corrections: WorkspaceRecord[];
   settings: Record<string, unknown>;
 }
 
@@ -340,6 +358,7 @@ const COLLECTION_MAP: Record<string, keyof ServerWorkspaceSnapshot> = {
   notifications: 'notifications',
   auditLogs: 'auditLogs',
   schedules: 'schedules',
+  corrections: 'corrections',
 };
 
 let accountsCache: StoredAccount[] = readJsonSafe<StoredAccount[]>(ACCOUNTS_FILE) ?? [];
@@ -350,6 +369,24 @@ if (workspaceCache) delete (workspaceCache as { invoices?: unknown }).invoices;
 if (workspaceCache && !Array.isArray(workspaceCache.schedules)) {
   workspaceCache.schedules = [];
 }
+if (workspaceCache && !Array.isArray(workspaceCache.corrections)) {
+  workspaceCache.corrections = [];
+}
+if (workspaceCache) withCanals(workspaceCache);
+
+let canalLog: CanalLogEntry[] = readJsonSafe<CanalLogEntry[]>(CANAL_LOG_FILE) ?? [];
+
+function saveCanalLog(next: CanalLogEntry[]): void {
+  if (next === canalLog) return;
+  canalLog = next;
+  writeJsonAtomic(CANAL_LOG_FILE, canalLog);
+}
+
+/** Brings the log in line with the canals as they stand. */
+function syncCanalLog(log: CanalLogEntry[] = canalLog): void {
+  saveCanalLog(followPosts(log, (workspaceCache?.hydroposts ?? []) as unknown as Hydropost[], new Date().toISOString()));
+}
+syncCanalLog();
 
 function saveAccounts(): void {
   writeJsonAtomic(ACCOUNTS_FILE, accountsCache);
@@ -413,7 +450,67 @@ function countIrrigation(before: WorkspaceRecord, after: WorkspaceRecord, action
 
 const MAX_PHOTOS = 2000;
 
+/** The main canal and the 90 it feeds are always there. */
+function withCanals(ws: ServerWorkspaceSnapshot): void {
+  ws.hydroposts = ensureCanals(ws.hydroposts as unknown as Hydropost[]) as unknown as WorkspaceRecord[];
+}
+
+/** Tells the workers of the fields what the head of a canal has just given them or taken away. */
+function canalMessages(
+  post: WorkspaceRecord,
+  shares: CanalShare[],
+  flow: number,
+  paused: boolean,
+  farmers: WorkspaceRecord[],
+  sender: { uid: string; displayName: string },
+  at: string
+): WorkspaceRecord[] {
+  const before = new Map(((post.shares as CanalShare[] | undefined) ?? []).map((s) => [s.farmerId, s.lps]));
+  const wasOpen = Number(post.flowRateLps) > 0;
+  const lines = new Map<string, { tabletId: string; parts: string[] }>();
+  for (const f of farmers) {
+    const lps = flow > 0 ? (shares.find((s) => s.farmerId === f.id)?.lps ?? 0) : 0;
+    let part = '';
+    if (lps > 0 && (!wasOpen || lps !== before.get(f.id))) part = `${String(f.name)} (${String(f.contourNumber)}) — ${lps} l/s`;
+    else if (flow === 0 && wasOpen && f.hydropostId === post.id && f.status === 'open') part = `${String(f.name)} (${String(f.contourNumber)})`;
+    if (!part) continue;
+    for (const [who, tablet] of [[f.assignedOperatorUid, f.assignedTabletId], [f.secondOperatorUid, '']]) {
+      const uid = String(who ?? '');
+      if (!uid || uid === sender.uid) continue;
+      const line = lines.get(uid) ?? { tabletId: String(tablet ?? ''), parts: [] };
+      line.parts.push(part);
+      lines.set(uid, line);
+    }
+  }
+  return [...lines].map(([uid, { tabletId, parts }]) => ({
+    id: `ntf_canal_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    targetUid: uid,
+    targetTabletId: tabletId,
+    senderUid: sender.uid,
+    senderName: sender.displayName,
+    kind: 'task',
+    body:
+      flow > 0
+        ? `${String(post.name)}dan suv berildi: ${parts.join(', ')}. Dalaga borib oching.`
+        : `${String(post.name)} ${paused ? 'to‘xtatildi' : 'yopildi'}. Dalada suvni ${paused ? 'to‘xtating' : 'yoping'}: ${parts.join(', ')}.`,
+    read: false,
+    createdAt: at,
+  }));
+}
+
+/** Writes a worker's tablet number and name on the fields they look after. */
+function withTablet(farmers: WorkspaceRecord[], uid: string, tabletId: string, name?: string): WorkspaceRecord[] {
+  return farmers.map((f) =>
+    f.assignedOperatorUid === uid
+      ? { ...f, assignedTabletId: tabletId, ...(name ? { assignedOperatorName: name } : {}) }
+      : f.secondOperatorUid === uid && name
+        ? { ...f, secondOperatorName: name }
+        : f
+  );
+}
+
 function saveWorkspace(next: ServerWorkspaceSnapshot): void {
+  withCanals(next);
   next.photoProofs = next.photoProofs.map(storePhotoFile);
   if (next.photoProofs.length > MAX_PHOTOS) {
     for (const old of next.photoProofs.slice(MAX_PHOTOS)) {
@@ -434,6 +531,82 @@ function saveWorkspace(next: ServerWorkspaceSnapshot): void {
   broadcastWorkspaceUpdate(workspaceCache.version, workspaceCache.updatedAt);
 }
 
+/** Creates the login and puts its owner on the staff list, or completes the entry already there. */
+function addAccount(
+  input: { login: string; password: string; displayName: string; role: UserRole; tabletId: string; assignedMassif: string },
+  member?: WorkspaceRecord
+): StoredAccount {
+  const { login, password, displayName, role, tabletId, assignedMassif } = input;
+  const now = new Date().toISOString();
+  const id = member ? member.id : `op_${Date.now()}`;
+  const account: StoredAccount = {
+    id,
+    uid: id,
+    login,
+    passwordHash: hashPassword(password),
+    ...(role === 'admin' ? {} : { passwordSealed: vault.seal(password) }),
+    displayName: displayName.slice(0, 80),
+    role,
+    tabletId: tabletId.slice(0, 40),
+    assignedMassif: assignedMassif.slice(0, 80),
+    disabled: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  accountsCache = [account, ...accountsCache];
+  saveAccounts();
+
+  if (workspaceCache) {
+    const nextOp: WorkspaceRecord = {
+      ...member,
+      id: account.uid,
+      uid: account.uid,
+      displayName: account.displayName,
+      role: account.role,
+      tabletId: account.tabletId,
+      assignedMassif: account.assignedMassif,
+      batteryPercent: 100,
+      isOnline: false,
+      networkType: '4G LTE',
+      lastLat: 40.053658,
+      lastLng: 65.637634,
+      gpsAccuracy: 3.0,
+      todayActionsCount: 0,
+      assignedFarmersCount: 0,
+      lastSyncAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    saveWorkspace({
+      ...workspaceCache,
+      operators: member
+        ? workspaceCache.operators.map((o) => (o.id === member.id ? nextOp : o))
+        : [nextOp, ...workspaceCache.operators],
+      farmers: withTablet(workspaceCache.farmers, account.uid, account.tabletId, account.displayName),
+    });
+  }
+  return account;
+}
+
+const loginTaken = (login: string): boolean =>
+  [DEFAULT_ADMIN_LOGIN, DASHBOARD_ADMIN_LOGIN, CONFIGURED_LOGIN, ...accountsCache.map((a) => a.login)].some(
+    (x) => x.toLowerCase() === login.toLowerCase()
+  );
+
+function recordAudit(session: { uid: string; displayName: string }, action: string, target: string, summary: string): void {
+  if (!workspaceCache) return;
+  const entry = {
+    id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    actorUid: session.uid,
+    actorName: session.displayName,
+    action,
+    target: `accounts/${target}`,
+    summary,
+    createdAt: new Date().toISOString(),
+  };
+  saveWorkspace({ ...workspaceCache, auditLogs: [entry, ...workspaceCache.auditLogs] });
+}
+
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const DAILY_BACKUPS = 14;
 
@@ -446,6 +619,8 @@ function writeServerBackup(name: string): void {
     createdAt: new Date().toISOString(),
     workspace: workspaceCache,
     accounts: accountsCache,
+    history: automation.storedHistory(),
+    canalLog,
   });
 }
 
@@ -591,6 +766,8 @@ async function start() {
       saveAccounts();
     }
     saveWorkspace({ ...backup.workspace, version: 0, updatedAt: '' });
+    if (backup.history) automation.replaceHistory(backup.history);
+    syncCanalLog(backup.canalLog ?? []);
     res.json({ ok: true });
   });
 
@@ -613,6 +790,8 @@ async function start() {
       createdAt: new Date().toISOString(),
       workspace: workspaceCache,
       accounts: accountsCache,
+      history: automation.storedHistory(),
+      canalLog,
       photos,
     });
   });
@@ -625,6 +804,41 @@ async function start() {
     writeServerBackup(`before-clear-${backupStamp()}`);
     // Photo files stay on disk, so that copy can still be restored in full
     saveWorkspace(withoutSamples(workspaceCache));
+    if (workspaceCache.farmers.length === 0) automation.replaceHistory([]);
+    syncCanalLog(canalLog.filter((e) => !e.demo));
+    res.json({ ok: true });
+  });
+
+  /** Gives one head of canals exactly these canals; the ones not listed are taken from them. */
+  app.post('/api/canals/assign', adminOnly, (req: Request, res: Response) => {
+    const body = sanitizeRecordObject(req.body);
+    const numbers = new Set(Array.isArray(body.canals) ? body.canals : []);
+    const chief = workspaceCache?.operators.find((o) => o.uid === body.uid && o.role === 'operator');
+    if (!workspaceCache || !chief || [...numbers].some((n) => !Number.isInteger(n) || Number(n) < 1 || Number(n) > CANAL_COUNT)) {
+      res.status(400).json({ error: 'Kanal boshlig‘i yoki kanal raqami noto‘g‘ri.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const to = (h: WorkspaceRecord, uid: unknown, name: unknown) => ({
+      ...h,
+      responsibleUid: uid,
+      responsibleName: name,
+      previousUid: h.responsibleUid ?? '',
+      responsibleSince: now,
+      updatedAt: now,
+    });
+    const next = {
+      ...workspaceCache,
+      hydroposts: workspaceCache.hydroposts.map((h) =>
+        numbers.has(h.canalNo) && h.responsibleUid !== chief.uid
+          ? to(h, chief.uid, chief.displayName)
+          : h.canalNo && !numbers.has(h.canalNo) && h.responsibleUid === chief.uid
+            ? to(h, '', '')
+            : h
+      ),
+    };
+    saveWorkspace(next);
+    syncCanalLog();
     res.json({ ok: true });
   });
 
@@ -770,6 +984,7 @@ async function start() {
       notifications: Array.isArray(snap.notifications) ? (snap.notifications as WorkspaceRecord[]) : [],
       auditLogs: Array.isArray(snap.auditLogs) ? (snap.auditLogs as WorkspaceRecord[]) : [],
       schedules: Array.isArray(snap.schedules) ? (snap.schedules as WorkspaceRecord[]) : [],
+      corrections: Array.isArray(snap.corrections) ? (snap.corrections as WorkspaceRecord[]) : [],
       settings: sanitizeRecordObject(snap.settings),
     };
     saveWorkspace(initial);
@@ -816,6 +1031,7 @@ async function start() {
       notifications: [...workspaceCache.notifications],
       auditLogs: [...workspaceCache.auditLogs],
       schedules: [...(workspaceCache.schedules ?? [])],
+      corrections: [...workspaceCache.corrections],
       settings: { ...workspaceCache.settings },
     };
 
@@ -836,6 +1052,92 @@ async function start() {
       return;
     }
 
+    const canalIds = new Set(next.hydroposts.filter((h) => h.canalNo).map((h) => h.id));
+    /** Tells the admin that a worker has put a field on the map. */
+    const announceField = (farmer: WorkspaceRecord) => {
+      const at = new Date().toISOString();
+      const summary = `${String(farmer.name)}: ${String(farmer.contourNumber)}, ${String(farmer.areaHa)} ga, ${String(farmer.cropType)}`;
+      next.auditLogs.unshift({
+        id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        actorUid: session.uid,
+        actorName: session.displayName,
+        action: 'DALA_QO‘SHILDI',
+        target: `farmers/${farmer.id}`,
+        summary,
+        createdAt: at,
+      });
+      next.notifications.unshift({
+        id: `ntf_field_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        targetUid: 'admin_local_01',
+        targetTabletId: 'Admin',
+        senderUid: session.uid,
+        senderName: session.displayName,
+        kind: 'message',
+        body: `Xaritadan yangi dala qo‘shildi. ${summary}`,
+        read: false,
+        createdAt: at,
+      });
+    };
+
+    /** Work done offline before a canal went to somebody else still counts. */
+    const ownsCanal = (post: WorkspaceRecord, at: unknown): boolean =>
+      post.responsibleUid === session.uid ||
+      (post.previousUid === session.uid && String(at ?? '9') < String(post.responsibleSince ?? ''));
+
+    if (coll === 'hydroposts' && op !== 'patch') {
+      res.status(403).json({ error: 'Kanallar ro‘yxati o‘zgarmaydi.' });
+      return;
+    }
+
+    // A correction changes readings, so its rules are applied here and never taken from the tablet
+    if (coll === 'corrections' && op !== 'delete') {
+      const lists = next as unknown as CorrectionLists;
+      if (op === 'save') {
+        if (lists.corrections.some((c) => c.id === id)) {
+          res.json({ ok: true, version: workspaceCache.version, updatedAt: workspaceCache.updatedAt });
+          return;
+        }
+        const at = new Date(Math.min(Date.now(), Date.parse(String(payload.createdAt)) || Date.now())).toISOString();
+        const request = { ...payload, id, after: sanitizeRecordObject(payload.after), createdAt: at } as unknown as CorrectionRequest;
+        const record = prepareCorrection(lists, request, {
+          uid: session.uid,
+          name: session.displayName,
+          tabletId: session.tabletId,
+        });
+        if (typeof record === 'string') {
+          res.status(400).json({ error: record });
+          return;
+        }
+        Object.assign(next, addCorrection(lists, record));
+      } else {
+        if (!isAdmin) {
+          res.status(403).json({ error: 'Tuzatishni faqat administrator tasdiqlaydi.' });
+          return;
+        }
+        const request = lists.corrections.find((c) => c.id === id);
+        const status = payload.status;
+        if (request?.status !== 'pending' || (status !== 'approved' && status !== 'rejected')) {
+          res.status(400).json({ error: 'Bu so‘rov allaqachon ko‘rib chiqilgan.' });
+          return;
+        }
+        Object.assign(next, decideCorrection(lists, id, status, session.displayName));
+        next.notifications.unshift({
+          id: `ntf_${id}`.slice(0, 96),
+          targetUid: request.operatorUid,
+          targetTabletId: request.tabletId,
+          senderUid: session.uid,
+          senderName: session.displayName,
+          kind: 'message',
+          body: `${request.farmerName} (${request.contourNumber}): tuzatish so‘rovingiz ${status === 'approved' ? 'tasdiqlandi' : 'rad etildi'}. ${request.before.flowRateLps} → ${request.after.flowRateLps} l/s`,
+          read: false,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      saveWorkspace(next);
+      res.json({ ok: true, version: next.version, updatedAt: next.updatedAt });
+      return;
+    }
+
     // RBAC checks per operation and collection
     if (op === 'delete') {
       if (!isAdmin && !(isStaff && coll === 'schedules')) {
@@ -849,6 +1151,43 @@ async function start() {
     }
 
     if (op === 'save') {
+      if (!isStaff && coll === 'farmers') {
+        if (next.farmers.some((f) => f.id === id)) {
+          // A resend after a lost response
+          res.json({ ok: true, version: workspaceCache.version, updatedAt: workspaceCache.updatedAt });
+          return;
+        }
+        const names = farmerNames(payload);
+        const field = names.name.length < 3 ? 'Dala egasining ismini yozing.' : fieldFromTablet(payload, next.farmers, canalIds, id);
+        if (typeof field === 'string') {
+          res.status(400).json({ error: field });
+          return;
+        }
+        const at = new Date().toISOString();
+        const farmer: WorkspaceRecord = {
+          id,
+          ...names,
+          ...field,
+          assignedOperatorUid: session.uid,
+          assignedOperatorName: session.displayName,
+          assignedTabletId: session.tabletId,
+          usedM3: 0,
+          todayUsedM3: 0,
+          flowRateLps: 0,
+          status: 'closed',
+          sessionStartMs: 0,
+          accumulatedSeconds: 0,
+          lastReason: '',
+          addedBy: session.displayName,
+          createdAt: at,
+          updatedAt: at,
+        };
+        next.farmers.push(farmer);
+        announceField(farmer);
+        saveWorkspace(next);
+        res.json({ ok: true, version: next.version, updatedAt: next.updatedAt });
+        return;
+      }
       if (!isStaff && !['waterActions', 'photoProofs', 'incidents'].includes(coll)) {
         res.status(403).json({ error: 'Ushbu ma’lumotni yozish huquqi yo‘q.' });
         return;
@@ -890,6 +1229,82 @@ async function start() {
           for (const [k, v] of Object.entries(payload)) {
             if (OPERATOR_FARMER_PATCH_KEYS.has(k)) safePatch[k] = v;
           }
+          const farmer = next.farmers.find((f) => f.id === id);
+          if (farmer && isNewPlace(farmer, payload)) {
+            if (![farmer.assignedOperatorUid, farmer.secondOperatorUid].includes(session.uid)) {
+              res.status(403).json({ error: 'Bu fermer sizga biriktirilmagan.' });
+              return;
+            }
+            const field = fieldFromTablet(payload, next.farmers, canalIds, id);
+            if (typeof field === 'string') {
+              res.status(400).json({ error: field });
+              return;
+            }
+            safePatch = { ...field, addedBy: session.displayName, updatedAt: new Date().toISOString() };
+            announceField({ ...farmer, ...field });
+          }
+        } else if (coll === 'hydroposts') {
+          // Only the head of a canal opens and closes it; the main canal is the administrator's
+          const reading = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_FLOW_LPS;
+          if (!reading(payload.flowRateLps) || !reading(payload.populationLps)) {
+            res.status(400).json({ error: 'Suv o‘lchovi noto‘g‘ri kiritilgan.' });
+            return;
+          }
+          const post = next.hydroposts.find((h) => h.id === id);
+          if (!post?.canalNo || !ownsCanal(post, payload.measuredAt)) {
+            res.status(403).json({ error: 'Bu kanal sizga biriktirilmagan.' });
+            return;
+          }
+          const flow = payload.flowRateLps as number;
+          // The part of the population is fixed, and all of the rest must belong to somebody
+          const population = populationPart(flow);
+          const asked = (Array.isArray(payload.shares) ? payload.shares : []).reduce((s, x) => s + (Number((x as CanalShare | null)?.lps) || 0), 0);
+          if (flow > 0 && Math.abs(asked - (flow - population)) > 0.15) {
+            res.status(400).json({ error: 'Suvning 25 foizi aholiga, qolgan hammasi tanlangan fermerlarga berilishi kerak.' });
+            return;
+          }
+          const photo = next.photoProofs.find((p) => p.id === payload.photoId && p.canalId === id && p.operatorUid === session.uid);
+          if (needsPhoto(post, flow, payload.paused === true) && (!photo || photo.id === post.photoId)) {
+            res.status(400).json({ error: 'Kanalning jonli rasmi yo‘q. Rasmga olib, qayta saqlang.' });
+            return;
+          }
+          const shares: CanalShare[] = [];
+          for (const raw of Array.isArray(payload.shares) ? payload.shares.slice(0, 200) : []) {
+            const { farmerId, lps } = sanitizeRecordObject(raw);
+            const farmer = next.farmers.find((f) => f.id === farmerId);
+            if (!farmer || shares.some((s) => s.farmerId === farmerId)) continue;
+            const other = next.hydroposts.find((h) => h.canalNo && h.id !== id && h.id === farmer.hydropostId);
+            if (!reading(lps) || (other?.responsibleUid && !ownsCanal(other, payload.measuredAt))) {
+              res.status(400).json({
+                error: reading(lps) ? `${String(farmer.name)}: bu dala boshqa boshliqning kanalida.` : 'Suv o‘lchovi noto‘g‘ri kiritilgan.',
+              });
+              return;
+            }
+            shares.push({ farmerId: farmer.id, lps: lps as number });
+          }
+          const at = new Date(Math.min(Date.now(), Date.parse(String(payload.measuredAt)) || Date.now())).toISOString();
+          const given = { flowRateLps: flow, populationLps: population, paused: payload.paused === true, shares };
+          safePatch = {
+            ...canalPatch(post as unknown as Hydropost, given, session.displayName, at),
+            status: postStatus(flow, Number(post.maxFlowRateLps) || 0),
+            ...(photo ? { photoId: photo.id } : {}),
+          };
+          for (const h of next.hydroposts) {
+            // A farmer takes water from one canal at a time
+            if (h.id !== id && Array.isArray(h.shares) && h.shares.some((s: CanalShare) => shares.some((x) => x.farmerId === s.farmerId)))
+              h.shares = h.shares.filter((s: CanalShare) => !shares.some((x) => x.farmerId === s.farmerId));
+          }
+          next.farmers = next.farmers.map((f) => (shares.some((s) => s.farmerId === f.id) ? { ...f, hydropostId: id } : f));
+          next.notifications.unshift(...canalMessages(post, shares, flow, payload.paused === true, next.farmers, session, at));
+          next.auditLogs.unshift({
+              id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              actorUid: session.uid,
+              actorName: session.displayName,
+              action: 'SUV_O‘LCHOVI',
+              target: `hydroposts/${id}`,
+              summary: `${String(post.name)}: ${Number(post.flowRateLps) || 0} → ${flow} l/s, aholiga ${population} l/s, ${shares.length} ta fermerga`,
+              createdAt: at,
+          });
         } else if (coll === 'schedules') {
           safePatch = {};
           if (typeof payload.status === 'string') safePatch.status = payload.status;
@@ -901,6 +1316,25 @@ async function start() {
           return;
         }
       }
+      if (isStaff && coll === 'hydroposts') {
+        const main = !next.hydroposts.find((h) => h.id === id)?.canalNo;
+        const allowed = ['lossReason', 'lossReasonLps', 'lossReasonBy', 'updatedAt'];
+        if (main) allowed.push('flowRateLps', 'populationLps', 'maxFlowRateLps', 'status', 'measuredAt', 'measuredBy', 'demo');
+        const bad = ['flowRateLps', 'populationLps', 'maxFlowRateLps'].some(
+          (k) => k in payload && !(typeof payload[k] === 'number' && payload[k] >= 0 && payload[k] <= MAX_FLOW_LPS)
+        );
+        if ('flowRateLps' in payload && !(main && isAdmin)) {
+          res.status(403).json({
+            error: main ? 'Bosh kanal suvini faqat administrator kiritadi.' : 'Kanalni faqat uning boshlig‘i planshetdan boshqaradi.',
+          });
+          return;
+        }
+        if (bad) {
+          res.status(400).json({ error: 'Suv o‘lchovi noto‘g‘ri kiritilgan.' });
+          return;
+        }
+        safePatch = Object.fromEntries(Object.entries(payload).filter(([k]) => allowed.includes(k)));
+      }
       const list = next[key] as WorkspaceRecord[];
       const idx = list.findIndex((r) => r.id === id);
       if (idx === -1) {
@@ -911,6 +1345,12 @@ async function start() {
       list[idx] = { ...previous, ...safePatch, id };
       if (coll === 'farmers') countIrrigation(previous, list[idx], next.waterActions);
       saveWorkspace(next);
+      if (coll === 'hydroposts') {
+        const post = list[idx] as unknown as Hydropost;
+        const entry = isStaff ? null : canalLogEntry(post, Number(previous.flowRateLps) || 0, String(post.measuredAt));
+        // Farmers who moved to this canal have left the shares of another one
+        syncCanalLog(entry ? [...canalLog, entry] : canalLog);
+      }
       res.json({ ok: true, version: next.version, updatedAt: next.updatedAt });
       return;
     }
@@ -971,6 +1411,12 @@ async function start() {
     if (staffOnly(req, res)) res.json({ history: automation.getHistory() });
   });
 
+  app.get('/api/canals/log', (req: Request, res: Response) => {
+    if (!staffOnly(req, res)) return;
+    const from = Number(req.query.from);
+    res.json({ log: from > 0 ? logSince(canalLog, new Date(Math.min(from, Date.now())).toISOString()) : canalLog });
+  });
+
   app.get('/api/weather', async (req: Request, res: Response) => {
     if (!staffOnly(req, res)) return;
     try {
@@ -1025,6 +1471,53 @@ async function start() {
     res.json({ accounts: accountsCache.map(publicAccount) });
   });
 
+  /** One login and password for everybody of the staff register who has none. */
+  app.post('/api/accounts/bulk', adminOnly, (req: Request, res: Response) => {
+    const waiting = (workspaceCache?.operators ?? []).filter(
+      (o) => o.role === 'operator' && !o.tabletId && !accountsCache.some((a) => a.uid === o.uid)
+    );
+    const names = (workspaceCache?.operators ?? []).map((o) => ({ uid: o.uid, name: String(o.displayName) }));
+    let no = 1;
+    for (const member of waiting) {
+      const used = new Set((workspaceCache?.operators ?? []).map((o) => String(o.tabletId ?? '').toLowerCase()));
+      while (used.has(`planshet-${String(no).padStart(2, '0')}`)) no += 1;
+      const others = names.filter((n) => n.uid !== member.uid).map((n) => n.name);
+      addAccount(
+        {
+          login: newLogin(String(member.displayName), others, loginTaken),
+          password: newPassword(),
+          displayName: String(member.displayName),
+          role: 'operator',
+          tabletId: `Planshet-${String(no).padStart(2, '0')}`,
+          assignedMassif: String(member.assignedMassif ?? ''),
+        },
+        member
+      );
+    }
+    const session = getRequestSession(req);
+    if (session && waiting.length > 0) recordAudit(session, 'LOGIN_YARATILDI', 'all', `${waiting.length} ta xodimga login va parol yaratildi`);
+    res.json({ created: waiting.length });
+  });
+
+  app.get('/api/accounts/credentials', adminOnly, (req: Request, res: Response) => {
+    const order = new Map((workspaceCache?.operators ?? []).map((o, i) => [o.uid, { i, phone: String(o.phone ?? '') }]));
+    const rows = accountsCache
+      .filter((a) => a.role !== 'admin')
+      .sort((a, b) => (order.get(a.uid)?.i ?? 9999) - (order.get(b.uid)?.i ?? 9999))
+      .map((a) => ({
+        id: a.id,
+        displayName: a.displayName,
+        phone: order.get(a.uid)?.phone ?? '',
+        login: a.login,
+        password: vault.open(a.passwordSealed),
+        tabletId: a.tabletId,
+      }));
+    const session = getRequestSession(req);
+    if (session) recordAudit(session, 'PAROLLAR_KO‘RILDI', 'all', `${rows.length} ta login va parol ko‘rildi`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ rows });
+  });
+
   app.post('/api/accounts', (req: Request, res: Response) => {
     const session = getRequestSession(req);
     if (!session || session.role !== 'admin') {
@@ -1038,6 +1531,7 @@ async function start() {
       tabletId?: unknown;
       assignedMassif?: unknown;
       role?: unknown;
+      staffUid?: unknown;
     };
     const login = typeof body.login === 'string' ? body.login.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -1057,60 +1551,20 @@ async function start() {
       res.status(400).json({ error: 'Loginda "@" belgisi bo‘lmasligi kerak.' });
       return;
     }
-    if (
-      login.toLowerCase() === DEFAULT_ADMIN_LOGIN.toLowerCase() ||
-      login.toLowerCase() === DASHBOARD_ADMIN_LOGIN.toLowerCase() ||
-      login.toLowerCase() === CONFIGURED_LOGIN.toLowerCase() ||
-      accountsCache.some((a) => a.login.toLowerCase() === login.toLowerCase())
-    ) {
+    if (loginTaken(login)) {
       res.status(409).json({ error: 'Bu login allaqachon band.' });
       return;
     }
 
-    const now = new Date().toISOString();
-    const id = `op_${Date.now()}`;
-    const account: StoredAccount = {
-      id,
-      uid: id,
-      login,
-      passwordHash: hashPassword(password),
-      displayName: displayName.slice(0, 80),
-      role,
-      tabletId: tabletId.slice(0, 40),
-      assignedMassif: assignedMassif.slice(0, 80),
-      disabled: false,
-      createdAt: now,
-      updatedAt: now,
-    };
-    accountsCache = [account, ...accountsCache];
-    saveAccounts();
-
-    if (workspaceCache) {
-      const nextOp: WorkspaceRecord = {
-        id: account.uid,
-        uid: account.uid,
-        displayName: account.displayName,
-        role: account.role,
-        tabletId: account.tabletId,
-        assignedMassif: account.assignedMassif,
-        batteryPercent: 100,
-        isOnline: false,
-        networkType: '4G LTE',
-        lastLat: 40.053658,
-        lastLng: 65.637634,
-        gpsAccuracy: 3.0,
-        todayActionsCount: 0,
-        assignedFarmersCount: 0,
-        lastSyncAt: now,
-        createdAt: now,
-        updatedAt: now,
-      };
-      saveWorkspace({
-        ...workspaceCache,
-        operators: [nextOp, ...workspaceCache.operators.filter((o) => o.id !== account.uid)],
-      });
+    // A login for somebody already in the staff register keeps their fields and canals
+    const member = body.staffUid ? workspaceCache?.operators.find((o) => o.uid === body.staffUid && !o.tabletId) : undefined;
+    if (body.staffUid && (!member || role !== 'operator' || accountsCache.some((a) => a.uid === body.staffUid))) {
+      res.status(400).json({ error: 'Bu xodimga login ochib bo‘lmaydi.' });
+      return;
     }
 
+    const account = addAccount({ login, password, displayName, role, tabletId, assignedMassif }, member);
+    recordAudit(session, 'LOGIN_YARATILDI', account.id, `${account.displayName}: ${account.login}`);
     res.status(201).json({ account: publicAccount(account) });
   });
 
@@ -1155,6 +1609,10 @@ async function start() {
         typeof body.password === 'string' && body.password.length >= 6
           ? hashPassword(body.password)
           : prev.passwordHash,
+      passwordSealed:
+        typeof body.password === 'string' && body.password.length >= 6 && prev.role !== 'admin'
+          ? vault.seal(body.password)
+          : prev.passwordSealed,
       updatedAt: new Date().toISOString(),
     };
     accountsCache[idx] = updated;
@@ -1163,6 +1621,7 @@ async function start() {
     if (workspaceCache) {
       saveWorkspace({
         ...workspaceCache,
+        farmers: withTablet(workspaceCache.farmers, updated.uid, updated.tabletId, updated.displayName),
         operators: workspaceCache.operators.map((o) =>
           o.id === updated.uid
             ? {
@@ -1198,7 +1657,11 @@ async function start() {
     if (workspaceCache) {
       saveWorkspace({
         ...workspaceCache,
-        operators: workspaceCache.operators.filter((o) => o.id !== target.uid),
+        // Somebody from the staff register only loses the login, not their place in the list
+        operators: workspaceCache.operators.flatMap((o) =>
+          o.id !== target.uid ? [o] : o.registered ? [{ ...o, tabletId: '', isOnline: false }] : []
+        ),
+        farmers: withTablet(workspaceCache.farmers, target.uid, ''),
       });
     }
     res.json({ ok: true });

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -26,9 +25,11 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { haText, limitText, worksOn } from '../lib/fieldText';
 import { saveDocRecord, patchDocRecord } from '../lib/dataOps';
 import { getFreshFix, NO_FIX, toGpsFix, type GpsFix } from '../lib/gps';
-import { createPhotoMap } from '../lib/photoMap';
+import { savePhotos } from '../lib/savePhotos';
+import { t, tData, tName, type TextKey } from '../lib/i18n';
 import {
   distanceToField,
   evaluateAntiFraud,
@@ -41,19 +42,24 @@ import { flushOutbox, setOutboxOwner, waitForDelivery } from '../lib/outbox';
 import {
   CROP_CATEGORIES,
   OTHER_CROP_VALUE,
-  formatCropSplitSummary,
   getCropColor,
   matchExistingCrop,
   normalizeFarmerPlots,
   shortCropLabel,
 } from '../lib/crops';
-import { FieldContourMap, PaxtachiFieldsMap } from './FieldContourMap';
+import { LiveCamera, type LiveShot } from './LiveCamera';
+import { TabletFieldMap } from './TabletFieldMap';
+import { FieldContourMap } from './FieldContourMap';
 import type { ActionType, CropPlot, Farmer } from '../types';
 import type { PendingItem } from '../hooks/usePendingItems';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useTabletTelemetry } from '../hooks/useTabletTelemetry';
 import { useAuth } from './AuthProvider';
+import { FlowInput, parseFlow } from './FlowInput';
 import { QrScanner } from './QrScanner';
+import { TabletCorrection } from './TabletCorrection';
+import { PlaceHint, RemeasurePanel } from './TabletFlow';
+import { flowEnteredBy, lossNorm, waterBalance } from '../lib/balance';
 
 interface TabletViewProps {
   data: WorkspaceData;
@@ -62,13 +68,13 @@ interface TabletViewProps {
   pendingItems: PendingItem[];
 }
 
-const GPS_MISSING =
+const GPS_MISSING: TextKey =
   'GPS signali topilmadi. Joylashuvga ruxsat bering, ochiq joyga chiqing va rasmni qayta oling.';
 
-const ASSUMED_FLOW_LPS = 42;
+type PanelAction = Exclude<ActionType, 'measure'>;
 const DURATION_PRESETS = [1, 2, 3, 5, 7, 10];
 
-const REASON_OPTIONS: Record<ActionType, string[]> = {
+const REASON_OPTIONS: Record<PanelAction, string[]> = {
   open: [
     'Rejali sug‘orish',
     'Grafik bo‘yicha navbat',
@@ -104,12 +110,18 @@ function formatShortDate(iso?: string): string {
   return `${dd}.${mm}.${d.getFullYear()}`;
 }
 
-const STATUS_META: Record<Farmer['status'], { label: string; color: string }> = {
+const STATUS_META: Record<Farmer['status'], { label: TextKey; color: string }> = {
   open: { label: 'OCHIQ', color: 'text-emerald-300 border-emerald-500/40 bg-emerald-500/15' },
   paused: { label: 'TO‘XTATILGAN', color: 'text-amber-300 border-amber-500/40 bg-amber-500/15' },
   closed: { label: 'YOPILGAN', color: 'text-slate-300 border-slate-600/50 bg-slate-700/30' },
   over_limit: { label: 'LIMITDAN OSHDI', color: 'text-rose-300 border-rose-500/40 bg-rose-500/15' },
 };
+
+function cropText(farmer: Farmer): string {
+  const plots = normalizeFarmerPlots(farmer);
+  if (plots.length <= 1) return tData(plots[0]?.cropType ?? farmer.cropType);
+  return plots.map((p) => `${tData(shortCropLabel(p.cropType))} ${p.areaHa} ${t('ga')}`).join(' + ');
+}
 
 interface DraftPlotRow {
   id: string;
@@ -126,9 +138,10 @@ export function TabletView({
 }: TabletViewProps) {
   const { profile, isLocalSession } = useAuth();
   const [selectedFarmerId, setSelectedFarmerId] = useState<string>('');
-  const [pendingAction, setPendingAction] = useState<ActionType | null>(null);
+  const [pendingAction, setPendingAction] = useState<PanelAction | null>(null);
   const [durationDays, setDurationDays] = useState<number>(3);
   const [customDays, setCustomDays] = useState<string>('');
+  const [flowInput, setFlowInput] = useState('');
   const [selectedCrop, setSelectedCrop] = useState<string>('Paxta');
   const [customCrop, setCustomCrop] = useState<string>('');
   const [selectedPlotId, setSelectedPlotId] = useState<string>('');
@@ -138,15 +151,10 @@ export function TabletView({
   const [plotSaving, setPlotSaving] = useState<boolean>(false);
   const [showMap, setShowMap] = useState<boolean>(false);
   const [reason, setReason] = useState('');
-  const [photoDataUrl, setPhotoDataUrl] = useState('');
-  const [capturedAtLabel, setCapturedAtLabel] = useState('');
-  const [cameraActive, setCameraActive] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [shots, setShots] = useState<LiveShot[]>([]);
   const [gps, setGps] = useState<GpsFix | null>(null);
-  // Where the photo was taken; the operator may walk away before confirming
-  const [photoFix, setPhotoFix] = useState<GpsFix | null>(null);
+  /** A picture has been taken and its position is still being looked for. */
   const [locating, setLocating] = useState(false);
-  const captureRun = useRef(0);
   const batteryPercent = useTabletTelemetry(isLocalSession, gps);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -165,23 +173,15 @@ export function TabletView({
   const [sosReason, setSosReason] = useState(SOS_REASONS[0]);
   const [sosNote, setSosNote] = useState('');
   const [sosFarmerId, setSosFarmerId] = useState('');
-  const [sosPhotoDataUrl, setSosPhotoDataUrl] = useState('');
-  const [sosPhotoFix, setSosPhotoFix] = useState<GpsFix | null>(null);
-  const [sosCapturedLabel, setSosCapturedLabel] = useState('');
-  const [sosCameraActive, setSosCameraActive] = useState(false);
-  const [sosCameraError, setSosCameraError] = useState<string | null>(null);
+  const [sosShots, setSosShots] = useState<LiveShot[]>([]);
   const [sosSending, setSosSending] = useState(false);
 
   const actionPanelRef = useRef<HTMLDivElement | null>(null);
   const plotEditorRef = useRef<HTMLDivElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const sosVideoRef = useRef<HTMLVideoElement | null>(null);
-  const sosStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(t);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -198,38 +198,23 @@ export function TabletView({
     return () => navigator.geolocation.clearWatch(watchId);
   }, []);
 
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((tr) => tr.stop());
-      streamRef.current = null;
-    }
-    setCameraActive(false);
-  };
-
-  const stopSosCamera = () => {
-    if (sosStreamRef.current) {
-      sosStreamRef.current.getTracks().forEach((tr) => tr.stop());
-      sosStreamRef.current = null;
-    }
-    setSosCameraActive(false);
-  };
-
-  useEffect(() => () => {
-    stopCamera();
-    stopSosCamera();
-  }, []);
+  // Everybody sees their own fields first; a search still finds any field of the district
+  const myFarmers = useMemo(() => {
+    const own = profile ? data.farmers.filter((f) => worksOn(f, profile)) : [];
+    return own.length > 0 ? own : data.farmers;
+  }, [data.farmers, profile]);
 
   const totalAreaHa = useMemo(
-    () => data.farmers.reduce((sum, f) => sum + (f.areaHa || 0), 0),
-    [data.farmers]
+    () => myFarmers.reduce((sum, f) => sum + (f.areaHa || 0), 0),
+    [myFarmers]
   );
 
   const openFarmers = useMemo(
     () =>
-      data.farmers
+      myFarmers
         .filter((f) => f.status === 'open')
         .sort((a, b) => (a.plannedEndMs || Number.MAX_SAFE_INTEGER) - (b.plannedEndMs || Number.MAX_SAFE_INTEGER)),
-    [data.farmers]
+    [myFarmers]
   );
 
   const openAreaHa = useMemo(
@@ -251,7 +236,7 @@ export function TabletView({
 
   const filteredFarmers = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
-    const base = activeSection === 'open_fields' ? openFarmers : data.farmers;
+    const base = q ? data.farmers.filter((f) => activeSection !== 'open_fields' || f.status === 'open') : activeSection === 'open_fields' ? openFarmers : myFarmers;
     return base.filter((f) => {
       if (!q) return true;
       return (
@@ -261,7 +246,7 @@ export function TabletView({
         f.massif.toLowerCase().includes(q)
       );
     });
-  }, [activeSection, data.farmers, globalSearch, openFarmers]);
+  }, [activeSection, data.farmers, globalSearch, myFarmers, openFarmers]);
 
   const irrigationStats = useMemo(() => {
     const map = new Map<string, { openCount: number; lastOpenIso: string }>();
@@ -450,7 +435,7 @@ export function TabletView({
         removeLegacyAction(item.localId);
       }
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Sinxronlashda xatolik yuz berdi');
+      setFeedback(tData(err instanceof Error ? err.message : 'Sinxronlashda xatolik yuz berdi'));
     }
   };
 
@@ -458,93 +443,6 @@ export function TabletView({
     void migrateLegacyQueue();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const startLiveCamera = async () => {
-    setCameraError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      setCameraActive(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play();
-        }
-      }, 60);
-    } catch {
-      setCameraError('Kameraga ruxsat berilmadi yoki kamera topilmadi.');
-    }
-  };
-
-  const captureWatermarkedPhoto = async () => {
-    if (!videoRef.current || !selectedFarmer || !profile) return;
-    const video = videoRef.current;
-    const w = 640;
-    const h = 420;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.drawImage(video, 0, 0, w, h);
-    // The picture is taken now; the position must belong to this same moment
-    const tsLabel = formatUzTimestamp(new Date());
-    stopCamera();
-    captureRun.current += 1;
-    const run = captureRun.current;
-    setLocating(true);
-    const fix = await getFreshFix(gps);
-    if (run !== captureRun.current) return; // cancelled meanwhile
-    setLocating(false);
-    if (!fix && data.settings.requireGpsStamp) {
-      setCameraError(GPS_MISSING);
-      return;
-    }
-
-    const grad = ctx.createLinearGradient(0, h - 96, 0, h);
-    grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(1, 'rgba(2,6,23,0.92)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, h - 96, w, 96);
-
-    ctx.fillStyle = '#EF4444';
-    ctx.fillRect(14, 14, 128, 24);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 12px monospace';
-    ctx.fillText('JONLI KAMERA', 24, 30);
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = 'bold 13px monospace';
-    ctx.fillText(`${selectedFarmer.farmName} (${selectedFarmer.contourNumber})`, 14, h - 46);
-    ctx.fillStyle = '#BAE6FD';
-    ctx.font = '12px monospace';
-    ctx.fillText(
-      fix ? `GPS: ${fix.lat.toFixed(6)} N, ${fix.lng.toFixed(6)} E (±${fix.accuracy}m)` : 'GPS ANIQLANMADI',
-      14,
-      h - 26
-    );
-    ctx.fillStyle = '#E2E8F0';
-    ctx.fillText(`${tsLabel} · ${profile.displayName} (#${profile.tabletId})`, 14, h - 10);
-
-    const photoMap = fix ? createPhotoMap(selectedFarmer, fix) : null;
-    photoMap?.draw(ctx, w - 190, 14);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.62);
-    setPhotoDataUrl(dataUrl);
-    setPhotoFix(fix);
-    setCapturedAtLabel(tsLabel);
-
-    void photoMap?.loadTiles().then((tiles) => {
-      if (tiles.length === 0) return;
-      photoMap.draw(ctx, w - 190, 14, tiles);
-      const withImagery = canvas.toDataURL('image/jpeg', 0.7);
-      // Skip if the photo was retaken, cancelled or already sent meanwhile
-      setPhotoDataUrl((current) => (current === dataUrl ? withImagery : current));
-    });
-  };
 
   const openPlotEditor = (farmer: Farmer) => {
     const plots = normalizeFarmerPlots(farmer);
@@ -579,7 +477,7 @@ export function TabletView({
     rows: DraftPlotRow[]
   ): { plots: CropPlot[]; primaryCrop: string; error?: string } => {
     if (rows.length === 0) {
-      return { plots: [], primaryCrop: '', error: 'Kamida 1 ta ekin qismi bo‘lishi kerak.' };
+      return { plots: [], primaryCrop: '', error: t('Kamida 1 ta ekin qismi bo‘lishi kerak.') };
     }
     const built: CropPlot[] = [];
     let sum = 0;
@@ -590,14 +488,14 @@ export function TabletView({
         return {
           plots: [],
           primaryCrop: '',
-          error: `${i + 1}-qism uchun ekin nomini tanlang yoki yozing.`,
+          error: t('{n}-qism uchun ekin nomini tanlang yoki yozing.', { n: i + 1 }),
         };
       }
       if (!Number.isFinite(area) || area <= 0) {
         return {
           plots: [],
           primaryCrop: '',
-          error: `${i + 1}-qism (${cropName}) uchun gektarni to‘g‘ri kiriting.`,
+          error: t('{n}-qism ({crop}) uchun gektarni to‘g‘ri kiriting.', { n: i + 1, crop: tData(cropName) }),
         };
       }
       sum = Math.round((sum + area) * 10) / 10;
@@ -612,7 +510,7 @@ export function TabletView({
       return {
         plots: [],
         primaryCrop: '',
-        error: `Jami ${sum} ga — dala maydonidan (${farmer.areaHa} ga) oshib ketdi!`,
+        error: t('Jami {n} ga: dala maydonidan ({ha}) oshib ketdi!', { n: sum, ha: haText(farmer.areaHa) }),
       };
     }
     const largest = built.reduce((best, cur) => (cur.areaHa > best.areaHa ? cur : best), built[0]);
@@ -688,17 +586,17 @@ export function TabletView({
       setEditingPlots(false);
       setFeedback(
         isOnline
-          ? 'Ekin va gektarlar saqlandi.'
-          : 'Ekin va gektarlar planshetda saqlandi, internet kelganda yuboriladi.'
+          ? t('Ekin va gektarlar saqlandi.')
+          : t('Ekin va gektarlar planshetda saqlandi, internet kelganda yuboriladi.')
       );
     } catch (err) {
-      setPlotEditError(err instanceof Error ? err.message : 'Saqlashda xatolik');
+      setPlotEditError(tData(err instanceof Error ? err.message : 'Saqlashda xatolik'));
     } finally {
       setPlotSaving(false);
     }
   };
 
-  const openActionPanel = (farmer: Farmer, action: ActionType) => {
+  const openActionPanel = (farmer: Farmer, action: PanelAction) => {
     // Guard against redundant clicks
     if (action === 'open' && farmer.status === 'open') return;
     if (action === 'pause' && (farmer.status === 'paused' || farmer.status === 'closed' || farmer.status === 'over_limit')) return;
@@ -710,6 +608,7 @@ export function TabletView({
     setPlotEditError(null);
     setDurationDays(farmer.plannedDurationDays && farmer.plannedDurationDays > 0 ? farmer.plannedDurationDays : 3);
     setCustomDays('');
+    setFlowInput('');
     if (action === 'open') {
       const plots = normalizeFarmerPlots(farmer);
       if (plots.length > 1) {
@@ -726,29 +625,19 @@ export function TabletView({
       }
     }
     setReason(REASON_OPTIONS[action][0]);
-    setPhotoDataUrl('');
-    setCapturedAtLabel('');
+    setShots([]);
     setFeedback(null);
-    setCameraError(null);
     window.setTimeout(() => {
       actionPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 50);
   };
 
-  const cancelPhotoCapture = () => {
-    captureRun.current += 1;
-    setLocating(false);
-  };
-
   const cancelActionPanel = () => {
-    stopCamera();
-    cancelPhotoCapture();
-    setCameraError(null);
     setPendingAction(null);
     setEditingPlots(false);
     setPlotEditError(null);
     setReason('');
-    setPhotoDataUrl('');
+    setShots([]);
   };
 
   const toggleVoiceReason = () => {
@@ -758,7 +647,7 @@ export function TabletView({
       (window as unknown as { webkitSpeechRecognition?: new () => unknown })
         .webkitSpeechRecognition;
     if (!SpeechRec) {
-      setFeedback('Bu brauzerda ovozli kiritish qo‘llab-quvvatlanmaydi.');
+      setFeedback(t('Bu brauzerda ovozli kiritish qo‘llab-quvvatlanmaydi.'));
       return;
     }
     const rec = new SpeechRec() as {
@@ -785,7 +674,7 @@ export function TabletView({
     if (!selectedFarmer || !pendingAction || !profile) return;
     const cleanReason = reason.trim();
     if (cleanReason.length < 2) {
-      setFeedback('Iltimos, sababni kiriting.');
+      setFeedback(t('Iltimos, sababni kiriting.'));
       return;
     }
 
@@ -824,22 +713,28 @@ export function TabletView({
         : selectedFarmer.cropType;
 
     if (pendingAction === 'open' && !resolvedCrop) {
-      setFeedback('Iltimos, dalaga ekilgan ekin turini tanlang yoki kiriting.');
+      setFeedback(t('Iltimos, dalaga ekilgan ekin turini tanlang yoki kiriting.'));
       return;
     }
 
-    if (data.settings.blockGallery && !photoDataUrl) {
-      setFeedback('Jonli kameradan foto-isbot olish majburiy.');
+    const measuredFlow = parseFlow(flowInput);
+    if (pendingAction === 'open' && measuredFlow === null) {
+      setFeedback(t('Necha litr suv ochilganini (l/s) kiriting: hajm shunga qarab hisoblanadi.'));
+      return;
+    }
+
+    if (data.settings.blockGallery && shots.length === 0) {
+      setFeedback(t('Jonli kameradan foto-isbot olish majburiy.'));
       return;
     }
 
     // Being far away does not block: water is often opened at a gate outside the field.
     // Such an action is flagged and shown on the dispatcher's map instead.
     setSaving(true);
-    const fix = photoDataUrl ? photoFix : await getFreshFix(gps);
+    const fix = shots.length > 0 ? shots[0].fix : await getFreshFix(gps);
     if (!fix && data.settings.requireGpsStamp) {
       setSaving(false);
-      setFeedback(GPS_MISSING);
+      setFeedback(t(GPS_MISSING));
       return;
     }
     const place = fix ?? NO_FIX;
@@ -852,9 +747,9 @@ export function TabletView({
     const actionReason =
       pendingAction === 'open' && resolvedCrop
         ? activePlots.length > 1 && selectedPlotId === '__all__'
-          ? `${cleanReason} · Butun dala (${selectedFarmer.areaHa} ga)`.slice(0, 240)
+          ? `${cleanReason} · Butun dala (${haText(selectedFarmer.areaHa, 'ga')})`.slice(0, 240)
           : activePlots.length > 1 && chosenPlot
-            ? `${cleanReason} · ${chosenPlot.cropType} (${chosenPlot.areaHa} ga)`.slice(0, 240)
+            ? `${cleanReason} · ${chosenPlot.cropType} (${haText(chosenPlot.areaHa, 'ga')})`.slice(0, 240)
             : `${cleanReason} · Ekin: ${resolvedCrop}`.slice(0, 240)
         : cleanReason;
 
@@ -877,14 +772,13 @@ export function TabletView({
         ? 'open'
         : pendingAction === 'pause'
           ? 'paused'
-          : live.liveUsedM3 > selectedFarmer.seasonalLimitM3
+          : selectedFarmer.seasonalLimitM3 > 0 && live.liveUsedM3 > selectedFarmer.seasonalLimitM3
             ? 'over_limit'
             : 'closed';
     const nextSessionStartMs = pendingAction === 'open' ? now : 0;
     const nextAccumulatedSeconds =
       pendingAction === 'pause' ? live.totalSec : pendingAction === 'close' ? 0 : live.totalSec;
-    // Nobody measures the flow in the field, so every volume is an estimate at this rate
-    const nextFlowRateLps = pendingAction === 'open' ? ASSUMED_FLOW_LPS : 0;
+    const nextFlowRateLps = pendingAction === 'open' ? (measuredFlow ?? 0) : 0;
     const nextPlannedDurationDays = pendingAction === 'close' ? 0 : effectiveDays;
     const nextPlannedEndMs =
       pendingAction === 'open'
@@ -894,7 +788,7 @@ export function TabletView({
           : 0;
 
     const actionId = `act_${now}_${Math.random().toString(36).slice(2, 6)}`;
-    const proofId = photoDataUrl ? `ph_${actionId}` : '';
+    const proofId = shots.length > 0 ? `ph_${actionId}` : '';
 
     try {
       await saveDocRecord(isLocalSession, 'waterActions', actionId, {
@@ -912,7 +806,7 @@ export function TabletView({
         flowRateLps: nextFlowRateLps,
         durationSeconds: live.totalSec,
         plannedDurationDays: nextPlannedDurationDays,
-        hasPhoto: Boolean(photoDataUrl),
+        hasPhoto: shots.length > 0,
         photoProofId: proofId,
         lat: place.lat,
         lng: place.lng,
@@ -923,25 +817,18 @@ export function TabletView({
         createdAt: nowIso,
       });
 
-      if (photoDataUrl) {
-        await saveDocRecord(isLocalSession, 'photoProofs', proofId, {
-          actionId,
-          farmerId: selectedFarmer.id,
-          farmerName: selectedFarmer.name,
-          operatorUid: profile.uid,
-          operatorName: profile.displayName,
-          tabletId: profile.tabletId,
-          massif: selectedFarmer.massif,
-          actionType: pendingAction,
-          reason: actionReason,
-          lat: place.lat,
-          lng: place.lng,
-          gpsAccuracy: place.accuracy,
-          dataUrl: photoDataUrl,
-          capturedAtLabel: capturedAtLabel || formatUzTimestamp(new Date(now)),
-          createdAt: nowIso,
-        });
-      }
+      await savePhotos(isLocalSession, proofId, shots, {
+        actionId,
+        farmerId: selectedFarmer.id,
+        farmerName: selectedFarmer.name,
+        operatorUid: profile.uid,
+        operatorName: profile.displayName,
+        tabletId: profile.tabletId,
+        massif: selectedFarmer.massif,
+        actionType: pendingAction,
+        reason: actionReason,
+        createdAt: nowIso,
+      });
 
       await patchDocRecord(isLocalSession, 'farmers', selectedFarmer.id, {
         status: nextStatus,
@@ -961,15 +848,15 @@ export function TabletView({
       cancelActionPanel();
       const done =
         pendingAction === 'open'
-          ? `Suv ${effectiveDays} kun muddatga ochildi (${resolvedCrop}).`
+          ? t('Suv {n} kunga ochildi: {lps} l/s ({crop}).', { n: effectiveDays, lps: nextFlowRateLps, crop: tData(resolvedCrop) })
           : pendingAction === 'pause'
-            ? 'Suv vaqtincha to‘xtatildi.'
-            : 'Suv yakuniy yopildi.';
+            ? t('Suv vaqtincha to‘xtatildi.')
+            : t('Suv yakuniy yopildi.');
       setFeedback(
-        isOnline ? done : `${done} Internet yo‘q — amal planshetda saqlandi, aloqa kelgach yuboriladi.`
+        isOnline ? done : `${done} ${t('Internet yo‘q: amal planshetda saqlandi, aloqa kelgach yuboriladi.')}`
       );
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Saqlashda xatolik');
+      setFeedback(tData(err instanceof Error ? err.message : 'Saqlashda xatolik'));
     } finally {
       setSaving(false);
     }
@@ -990,7 +877,7 @@ export function TabletView({
       setQrInputOpen(false);
       setQrCodeText('');
     } else {
-      setFeedback('Kontur topilmadi.');
+      setFeedback(t('Kontur topilmadi.'));
     }
   };
 
@@ -999,93 +886,12 @@ export function TabletView({
     setSosReason(SOS_REASONS[0]);
     setSosNote('');
     setSosFarmerId(selectedFarmer?.id || data.farmers[0]?.id || '');
-    setSosPhotoDataUrl('');
-    setSosCapturedLabel('');
-    setSosCameraError(null);
+    setSosShots([]);
     setSosOpen(true);
   };
 
   const closeSosModal = () => {
-    stopSosCamera();
-    cancelPhotoCapture();
     setSosOpen(false);
-  };
-
-  const startSosCamera = async () => {
-    setSosCameraError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
-      sosStreamRef.current = stream;
-      setSosCameraActive(true);
-      window.setTimeout(() => {
-        if (sosVideoRef.current) {
-          sosVideoRef.current.srcObject = stream;
-          void sosVideoRef.current.play();
-        }
-      }, 60);
-    } catch {
-      setSosCameraError('Kameraga ruxsat berilmadi yoki kamera topilmadi.');
-    }
-  };
-
-  const captureSosPhoto = async () => {
-    if (!sosVideoRef.current || !profile) return;
-    const targetFarmer = data.farmers.find((f) => f.id === sosFarmerId);
-    const w = 640;
-    const h = 420;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.drawImage(sosVideoRef.current, 0, 0, w, h);
-    // The picture is taken now; the position must belong to this same moment
-    const tsLabel = formatUzTimestamp(new Date());
-    stopSosCamera();
-    captureRun.current += 1;
-    const run = captureRun.current;
-    setLocating(true);
-    const fix = await getFreshFix(gps);
-    if (run !== captureRun.current) return; // cancelled meanwhile
-    setLocating(false);
-    const grad = ctx.createLinearGradient(0, h - 96, 0, h);
-    grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(1, 'rgba(2,6,23,0.92)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, h - 96, w, 96);
-
-    ctx.fillStyle = '#E11D48';
-    ctx.fillRect(14, 14, 144, 24);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 12px monospace';
-    ctx.fillText('AVARIYA FOTO', 24, 30);
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = 'bold 13px monospace';
-    ctx.fillText(
-      targetFarmer
-        ? `${targetFarmer.farmName} (${targetFarmer.contourNumber})`
-        : profile.assignedMassif,
-      14,
-      h - 46
-    );
-    ctx.fillStyle = '#FECDD3';
-    ctx.font = '12px monospace';
-    ctx.fillText(
-      fix ? `GPS: ${fix.lat.toFixed(6)} N, ${fix.lng.toFixed(6)} E (±${fix.accuracy}m)` : 'GPS ANIQLANMADI',
-      14,
-      h - 26
-    );
-    ctx.fillStyle = '#E2E8F0';
-    ctx.fillText(`${tsLabel} · ${profile.displayName} (#${profile.tabletId})`, 14, h - 10);
-
-    setSosPhotoDataUrl(canvas.toDataURL('image/jpeg', 0.62));
-    setSosPhotoFix(fix);
-    setSosCapturedLabel(tsLabel);
   };
 
   const submitSosReport = async () => {
@@ -1095,7 +901,7 @@ export function TabletView({
       sosNote.trim() ? `${sosReason}: ${sosNote.trim()}` : sosReason
     ).slice(0, 280);
     if (combinedReason.length < 2) {
-      setFeedback('Avariya sababini tanlang.');
+      setFeedback(t('Avariya sababini tanlang.'));
       return;
     }
 
@@ -1128,9 +934,8 @@ export function TabletView({
         updatedAt: nowIso,
       });
 
-      if (sosPhotoDataUrl && targetFarmer) {
-        const proofId = `ph_${incId}`;
-        await saveDocRecord(isLocalSession, 'photoProofs', proofId, {
+      if (targetFarmer) {
+        await savePhotos(isLocalSession, `ph_${incId}`, sosShots, {
           actionId: incId,
           farmerId: targetFarmer.id,
           farmerName: targetFarmer.name,
@@ -1140,11 +945,6 @@ export function TabletView({
           massif,
           actionType: 'pause',
           reason: `AVARIYA ${code}: ${combinedReason}`.slice(0, 300),
-          lat: (sosPhotoFix ?? NO_FIX).lat,
-          lng: (sosPhotoFix ?? NO_FIX).lng,
-          gpsAccuracy: (sosPhotoFix ?? NO_FIX).accuracy,
-          dataUrl: sosPhotoDataUrl,
-          capturedAtLabel: sosCapturedLabel || formatUzTimestamp(new Date(now)),
           createdAt: nowIso,
         });
       }
@@ -1153,12 +953,12 @@ export function TabletView({
       closeSosModal();
       setFeedback(
         delivered
-          ? `Avariya xabari (${code}) dispatcherga yuborildi.`
-          : `Avariya xabari (${code}) HALI YUBORILMADI: planshetda saqlandi, aloqa kelgach yuboriladi. Shoshilinch bo‘lsa, dispatcherga telefon qiling.`
+          ? t('Avariya xabari ({code}) dispetcherga yuborildi.', { code })
+          : t('Avariya xabari ({code}) HALI YUBORILMADI: planshetda saqlandi, aloqa kelgach yuboriladi. Shoshilinch bo‘lsa, dispetcherga telefon qiling.', { code })
       );
     } catch (err) {
       setFeedback(
-        err instanceof Error ? err.message : 'Avariya xabarini yuborishda xatolik.'
+        tData(err instanceof Error ? err.message : 'Avariya xabarini yuborishda xatolik.')
       );
     } finally {
       setSosSending(false);
@@ -1173,27 +973,37 @@ export function TabletView({
     [data.waterActions, selectedFarmer]
   );
 
-  const shownFix = photoDataUrl ? photoFix : gps;
+  const balance = useMemo(
+    () => waterBalance(data.hydroposts, data.farmers, lossNorm(data.settings)),
+    [data.farmers, data.hydroposts, data.settings]
+  );
+  const placeOf = (f: Farmer) => balance.find((b) => b.post.id === f.hydropostId);
+  const previousFlow = selectedFarmer
+    ? (flowEnteredBy(selectedFarmer.id, data.waterActions)?.flowRateLps ?? null)
+    : null;
+
+  const shownFix = shots.length > 0 ? shots[0].fix : gps;
+  const sosFarmer = data.farmers.find((f) => f.id === sosFarmerId);
   const selectedLive = selectedFarmer ? computeLiveMetrics(selectedFarmer) : null;
 
   return (
     <div className="max-w-4xl mx-auto space-y-4">
       {/* Compact Tablet Telemetry Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111827] border border-[#1E293B] rounded-xl px-4 py-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-surface border border-line rounded-xl px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-3 text-slate-300">
-          <span className="font-semibold text-slate-100">{profile?.displayName}</span>
+          <span className="font-semibold text-slate-100">{tName(profile?.displayName ?? '')}</span>
           <span className="text-slate-600">·</span>
           <span className="font-mono text-sky-400">#{profile?.tabletId}</span>
           <span className="text-slate-600">·</span>
           <span className={`inline-flex items-center gap-1 ${gps && nowMs - gps.at < 60_000 ? 'text-emerald-400' : 'text-amber-400'}`}>
             <MapPin className="w-3.5 h-3.5" />
             {gps
-              ? `GPS ±${gps.accuracy}m${nowMs - gps.at < 60_000 ? '' : ` · ${Math.floor((nowMs - gps.at) / 60_000)} daq oldin`}`
-              : 'GPS kutilmoqda'}
+              ? `GPS ±${gps.accuracy} m${nowMs - gps.at < 60_000 ? '' : ` · ${t('{n} daq oldin', { n: Math.floor((nowMs - gps.at) / 60_000) })}`}`
+              : t('GPS kutilmoqda')}
           </span>
           <span className="text-slate-600">·</span>
           <span className="font-mono tabular-nums text-slate-300">
-            Batareya {batteryPercent === null ? '—' : `${batteryPercent}%`}
+            {t('Batareya')} {batteryPercent === null ? '—' : `${batteryPercent}%`}
           </span>
         </div>
 
@@ -1204,7 +1014,7 @@ export function TabletView({
             className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/25 text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
           >
             <AlertTriangle className="w-3.5 h-3.5" />
-            Avariya
+            {t('Avariya')}
           </button>
           <button
             type="button"
@@ -1212,19 +1022,19 @@ export function TabletView({
             className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
               pendingItems.length > 0
                 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                : 'bg-[#0B1120] border-[#1E293B] hover:border-sky-500/50 text-slate-200'
+                : 'bg-canvas border-line hover:border-sky-500/50 text-slate-200'
             }`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            Oflayn navbat{pendingItems.length > 0 ? ` (${pendingItems.length})` : ''}
+            {t('Oflayn navbat')}{pendingItems.length > 0 ? ` (${pendingItems.length})` : ''}
           </button>
           <button
             type="button"
             onClick={() => setQrInputOpen((v) => !v)}
-            className="px-2.5 py-1.5 rounded-lg bg-[#0B1120] border border-[#1E293B] hover:border-sky-500/50 text-slate-200 inline-flex items-center gap-1.5 transition-colors"
+            className="px-2.5 py-1.5 rounded-lg bg-canvas border border-line hover:border-sky-500/50 text-slate-200 inline-flex items-center gap-1.5 transition-colors"
           >
             <QrCode className="w-3.5 h-3.5 text-sky-400" />
-            QR / Kontur
+            {t('QR / Kontur')}
           </button>
         </div>
       </div>
@@ -1244,7 +1054,7 @@ export function TabletView({
               className={`flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-xl border text-left transition-all ${
                 activeSection === 'open_fields'
                   ? 'bg-emerald-500 text-slate-950 border-emerald-200 shadow-md ring-2 ring-emerald-400/40'
-                  : 'bg-[#111827] border-slate-700/80 text-slate-200 hover:border-emerald-500/60'
+                  : 'bg-surface border-slate-700/80 text-slate-200 hover:border-emerald-500/60'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -1252,22 +1062,22 @@ export function TabletView({
                   className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
                     activeSection === 'open_fields'
                       ? 'bg-slate-950/15 text-slate-950'
-                      : 'bg-[#0B1120] text-emerald-400 border border-slate-700/80'
+                      : 'bg-canvas text-emerald-400 border border-slate-700/80'
                   }`}
                 >
                   <Droplets className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs sm:text-sm font-semibold truncate leading-tight">
-                    <span className="sm:hidden">Ochiq</span>
-                    <span className="hidden sm:inline">Suv ochilganlar</span>
+                    <span className="sm:hidden">{t('Ochiq')}</span>
+                    <span className="hidden sm:inline">{t('Suv ochilganlar')}</span>
                   </div>
                   <div
                     className={`text-[11px] font-mono tabular-nums truncate mt-0.5 ${
                       activeSection === 'open_fields' ? 'text-slate-900 font-medium' : 'text-slate-400'
                     }`}
                   >
-                    {openAreaHa.toFixed(0)} ga
+                    {openAreaHa.toFixed(0)} {t('ga')}
                     {urgentOpenCounts.expired > 0 && (
                       <span
                         className={`ml-1 font-sans font-semibold ${
@@ -1284,7 +1094,7 @@ export function TabletView({
                 className={`hidden sm:inline-flex min-w-[28px] h-7 px-2 rounded-lg font-mono tabular-nums text-xs font-semibold items-center justify-center shrink-0 ${
                   activeSection === 'open_fields'
                     ? 'bg-slate-950 text-emerald-300'
-                    : 'bg-[#0B1120] text-emerald-300 border border-slate-700/80'
+                    : 'bg-canvas text-emerald-300 border border-slate-700/80'
                 }`}
               >
                 {openFarmers.length}
@@ -1301,7 +1111,7 @@ export function TabletView({
               className={`flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-xl border text-left transition-all ${
                 activeSection === 'farmers'
                   ? 'bg-sky-500 text-slate-950 border-sky-200 shadow-md ring-2 ring-sky-400/40'
-                  : 'bg-[#111827] border-slate-700/80 text-slate-200 hover:border-sky-500/60'
+                  : 'bg-surface border-slate-700/80 text-slate-200 hover:border-sky-500/60'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -1309,21 +1119,21 @@ export function TabletView({
                   className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
                     activeSection === 'farmers'
                       ? 'bg-slate-950/15 text-slate-950'
-                      : 'bg-[#0B1120] text-sky-400 border border-slate-700/80'
+                      : 'bg-canvas text-sky-400 border border-slate-700/80'
                   }`}
                 >
                   <Users className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs sm:text-sm font-semibold truncate leading-tight">
-                    Fermerlar
+                    {t('Fermerlar')}
                   </div>
                   <div
                     className={`text-[11px] font-mono tabular-nums truncate mt-0.5 ${
                       activeSection === 'farmers' ? 'text-slate-900 font-medium' : 'text-slate-400'
                     }`}
                   >
-                    {totalAreaHa.toFixed(0)} ga
+                    {haText(Math.round(totalAreaHa))}
                   </div>
                 </div>
               </div>
@@ -1331,10 +1141,10 @@ export function TabletView({
                 className={`hidden sm:inline-flex min-w-[28px] h-7 px-2 rounded-lg font-mono tabular-nums text-xs font-semibold items-center justify-center shrink-0 ${
                   activeSection === 'farmers'
                     ? 'bg-slate-950 text-sky-300'
-                    : 'bg-[#0B1120] text-sky-300 border border-slate-700/80'
+                    : 'bg-canvas text-sky-300 border border-slate-700/80'
                 }`}
               >
-                {data.farmers.length}
+                {myFarmers.length}
               </span>
             </button>
 
@@ -1348,7 +1158,7 @@ export function TabletView({
               className={`flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-xl border text-left transition-all ${
                 activeSection === 'map'
                   ? 'bg-indigo-500 text-white border-indigo-200 shadow-md ring-2 ring-indigo-400/40'
-                  : 'bg-[#111827] border-slate-700/80 text-slate-200 hover:border-indigo-500/60'
+                  : 'bg-surface border-slate-700/80 text-slate-200 hover:border-indigo-500/60'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -1356,22 +1166,22 @@ export function TabletView({
                   className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
                     activeSection === 'map'
                       ? 'bg-white/20 text-white'
-                      : 'bg-[#0B1120] text-indigo-400 border border-slate-700/80'
+                      : 'bg-canvas text-indigo-400 border border-slate-700/80'
                   }`}
                 >
                   <MapPin className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs sm:text-sm font-semibold truncate leading-tight">
-                    <span className="sm:hidden">Xarita</span>
-                    <span className="hidden sm:inline">Paxtachi xaritasi</span>
+                    <span className="sm:hidden">{t('Xarita')}</span>
+                    <span className="hidden sm:inline">{t('Paxtachi xaritasi')}</span>
                   </div>
                   <div
                     className={`text-[11px] truncate mt-0.5 ${
                       activeSection === 'map' ? 'text-indigo-100' : 'text-slate-400'
                     }`}
                   >
-                    {data.farmers.length} ta dala
+                    {t('{n} ta dala', { n: myFarmers.length })}
                   </div>
                 </div>
               </div>
@@ -1379,22 +1189,22 @@ export function TabletView({
           </div>
 
           {qrInputOpen && (
-            <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-3 space-y-3">
+            <div className="bg-surface border border-line rounded-xl p-3 space-y-3">
               <QrScanner onResult={handleQrMatch} />
               <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={qrCodeText}
                 onChange={(e) => setQrCodeText(e.target.value)}
-                placeholder="Kontur raqami (masalan: 412)..."
-                className="flex-1 h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100 focus:outline-none focus:border-sky-500"
+                placeholder={t('Kontur raqami (masalan: 412)...')}
+                className="flex-1 h-10 px-3 rounded-lg bg-canvas border border-line text-sm text-slate-100 focus:outline-none focus:border-sky-500"
               />
               <button
                 type="button"
                 onClick={() => handleQrMatch()}
                 className="h-10 px-4 rounded-lg bg-sky-500 text-slate-950 text-xs font-semibold"
               >
-                Ochish
+                {t('Ochish')}
               </button>
               </div>
             </div>
@@ -1405,7 +1215,7 @@ export function TabletView({
       {!isOnline && (
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 flex items-center gap-2">
           <WifiOff className="w-4 h-4 shrink-0" />
-          Oflayn rejim faol. Amallar va rasmlar planshetda saqlanadi, aloqa tiklangach avtomatik yuboriladi.
+          {t('Oflayn rejim faol. Amallar va rasmlar planshetda saqlanadi, aloqa tiklangach avtomatik yuboriladi.')}
         </div>
       )}
 
@@ -1435,31 +1245,209 @@ export function TabletView({
             ? Math.min(100, Math.round((selectedLive.liveUsedM3 / selectedFarmer.seasonalLimitM3) * 100))
             : 0;
 
+          const plotEditor = (
+            <div
+              ref={plotEditorRef}
+              className="p-4 sm:p-5 rounded-2xl bg-canvas border-2 border-emerald-500/70 space-y-3 shadow-xl scroll-mt-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-base font-semibold text-white">
+                  {t('Ekin va gektarlarni kiritish')}
+                </span>
+                {(() => {
+                  const rem =
+                    Math.round((selectedFarmer.areaHa - draftPlotsTotalHa) * 10) / 10;
+                  const over = rem < -0.05;
+                  return (
+                    <span
+                      className={`px-3 py-1 rounded-lg font-mono text-xs sm:text-sm font-semibold border ${
+                        over
+                          ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                          : Math.abs(rem) <= 0.05
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                            : 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      }`}
+                    >
+                      {draftPlotsTotalHa} / {haText(selectedFarmer.areaHa)}
+                      {over
+                        ? ` (${t('{n} ga oshdi', { n: Math.abs(rem) })})`
+                        : rem > 0.05
+                          ? ` (${t('{n} ga qoldi', { n: rem })})`
+                          : ''}
+                    </span>
+                  );
+                })()}
+              </div>
+
+              <div className="space-y-2.5">
+                {draftPlots.map((row, idx) => {
+                  const dotColor = getCropColor(resolveDraftRowCrop(row) || 'Paxta', idx);
+                  return (
+                    <div
+                      key={row.id}
+                      className="p-3 rounded-xl bg-slate-900 border border-slate-700 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-4 h-4 rounded-full shrink-0 ring-2 ring-white/80"
+                          style={{ backgroundColor: dotColor }}
+                        />
+                        <select
+                          value={row.selected}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDraftPlots((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id ? { ...r, selected: val } : r
+                              )
+                            );
+                            setPlotEditError(null);
+                          }}
+                          className="flex-1 min-w-0 h-12 px-3 rounded-xl bg-canvas border-2 border-slate-700 text-base font-bold text-white focus:outline-none focus:border-emerald-400"
+                        >
+                          {CROP_CATEGORIES.map((cat) => (
+                            <optgroup key={cat.label} label={tData(cat.label)}>
+                              {cat.items.map((crop) => (
+                                <option key={crop} value={crop}>
+                                  {tData(crop)}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                          <option value={OTHER_CROP_VALUE}>{t('Boshqa ekin (yozish)')}</option>
+                        </select>
+                        {draftPlots.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftPlots((prev) => prev.filter((r) => r.id !== row.id));
+                              setPlotEditError(null);
+                            }}
+                            aria-label={t('O‘chirish')}
+                            className="w-12 h-12 shrink-0 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/50 text-rose-300 inline-flex items-center justify-center"
+                          >
+                            <Trash2 className="w-5 h-5" />
+                          </button>
+                        )}
+                      </div>
+                      {row.selected === OTHER_CROP_VALUE && (
+                        <input
+                          type="text"
+                          value={row.custom}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDraftPlots((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id ? { ...r, custom: val } : r
+                              )
+                            );
+                            setPlotEditError(null);
+                          }}
+                          maxLength={60}
+                          placeholder={t('Ekin nomini yozing...')}
+                          className="w-full h-12 px-3 rounded-xl bg-canvas border-2 border-slate-700 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                        />
+                      )}
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-slate-300 shrink-0">
+                          {t('Maydon:')}
+                        </span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0.1"
+                          max={selectedFarmer.areaHa}
+                          value={row.areaHa}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDraftPlots((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id ? { ...r, areaHa: val } : r
+                              )
+                            );
+                            setPlotEditError(null);
+                          }}
+                          placeholder="0.0"
+                          className="flex-1 h-12 px-3 rounded-xl bg-canvas border-2 border-slate-700 text-base font-mono font-semibold text-sky-300 focus:outline-none focus:border-emerald-400"
+                        />
+                        <span className="text-base font-semibold text-slate-200 w-8">ga</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={draftPlots.length >= 10}
+                  onClick={addDraftPlotRow}
+                  className="h-12 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border-2 border-slate-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  {t('Ekin qo‘shish')}
+                </button>
+                <button
+                  type="button"
+                  onClick={splitDraftPlotsEqually}
+                  className="h-12 rounded-xl bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 text-sky-300 text-sm font-semibold"
+                >
+                  {t('Teng bo‘lish')}
+                </button>
+              </div>
+
+              {plotEditError && (
+                <p className="text-sm font-bold text-rose-300 bg-rose-500/15 border border-rose-500/40 rounded-xl px-3 py-2">
+                  {plotEditError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={plotSaving}
+                  onClick={() => void saveStandalonePlots()}
+                  className="h-13 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-base inline-flex items-center justify-center gap-1.5"
+                >
+                  <Check className="w-5 h-5" />
+                  {plotSaving ? t('Saqlanmoqda...') : t('Saqlash')}
+                </button>
+                <button
+                  type="button"
+                  onClick={closePlotEditor}
+                  className="h-13 rounded-xl bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 text-slate-100 font-bold text-base"
+                >
+                  {t('Bekor qilish')}
+                </button>
+              </div>
+            </div>
+          );
+
           return (
             <div className="space-y-3.5">
               {/* Back button */}
               <button
                 type="button"
                 onClick={backToList}
-                className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-[#111827] border border-slate-700 hover:border-sky-400 text-sm font-medium text-slate-100 transition-colors"
+                className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-surface border border-slate-700 hover:border-sky-400 text-sm font-medium text-slate-100 transition-colors"
               >
                 <ArrowLeft className="w-4 h-4 text-sky-400" />
-                Orqaga
+                {t('Orqaga')}
               </button>
 
-              <div className="bg-[#111827] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="bg-surface border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
                 {/* Header */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
                     <h2 className="text-xl sm:text-2xl font-semibold text-white tracking-tight leading-snug">
-                      {selectedFarmer.name}
+                      {tName(selectedFarmer.name)}
                     </h2>
                     <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-medium text-sky-300">
-                      <span>{selectedFarmer.contourNumber} · {selectedFarmer.areaHa} ga</span>
+                      <span>{selectedFarmer.contourNumber} · {haText(selectedFarmer.areaHa)}</span>
                       <span className="text-slate-300 font-normal">
-                        {formatCropSplitSummary(selectedFarmer)}
+                        {cropText(selectedFarmer)}
                       </span>
-                      <button
+                      {selectedFarmer.areaHa > 0 && <button
                         type="button"
                         onClick={() =>
                           editingPlots ? closePlotEditor() : openPlotEditor(selectedFarmer)
@@ -1467,12 +1455,12 @@ export function TabletView({
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-all ${
                           editingPlots
                             ? 'bg-emerald-500 text-slate-950 border-emerald-200'
-                            : 'bg-[#0B1120] border-sky-500/50 text-sky-200 hover:bg-sky-500/15'
+                            : 'bg-canvas border-sky-500/50 text-sky-200 hover:bg-sky-500/15'
                         }`}
                       >
                         <Pencil className="w-3 h-3" />
-                        Ekin / ga
-                      </button>
+                        {t('Ekin / ga')}
+                      </button>}
                     </div>
                   </div>
                   <span
@@ -1489,14 +1477,14 @@ export function TabletView({
                     }`}
                   >
                     {isOpen && selectedLive.isExpired
-                      ? 'MUDDAT O‘TDI'
+                      ? t('MUDDAT O‘TDI')
                       : isOpen && selectedLive.isSoon
-                        ? 'TEZ ORADA'
+                        ? t('TEZ ORADA')
                         : isOpen
-                          ? '● SUV OCHIQ'
+                          ? t('● SUV OCHIQ')
                           : isPaused
-                            ? 'TO‘XTATILGAN'
-                            : 'YOPILGAN'}
+                            ? t('TO‘XTATILGAN')
+                            : t('YOPILGAN')}
                   </span>
                 </div>
 
@@ -1518,8 +1506,8 @@ export function TabletView({
                         <Clock className="w-4 h-4 shrink-0" />
                       )}
                       {selectedLive.isExpired
-                        ? 'Muddati o‘tdi — YOPING!'
-                        : `Qoldi: ${formatDuration(selectedLive.remainingSec ?? 0)}`}
+                        ? t('Muddati o‘tdi, YOPING!')
+                        : `${t('Qoldi')}: ${formatDuration(selectedLive.remainingSec ?? 0)}`}
                     </span>
                     <span className="font-mono tabular-nums text-xs">
                       {formatUzTimestamp(new Date(selectedFarmer.plannedEndMs))}
@@ -1539,19 +1527,19 @@ export function TabletView({
                         : openSelected
                           ? 'bg-emerald-400 text-slate-950 border-white ring-2 ring-white shadow-lg'
                           : pendingAction
-                            ? 'bg-[#0B1120] border-emerald-900 text-emerald-400/50 opacity-50 hover:opacity-100'
-                            : 'bg-[#0B1120] border-emerald-400/80 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950'
+                            ? 'bg-canvas border-emerald-900 text-emerald-400/50 opacity-50 hover:opacity-100'
+                            : 'bg-canvas border-emerald-400/80 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950'
                     }`}
                   >
                     {openDisabled ? (
                       <>
                         <CheckCircle2 className="w-5 h-5 shrink-0" />
-                        <span>OCHILGAN</span>
+                        <span>{t('OCHILGAN')}</span>
                       </>
                     ) : (
                       <>
                         <Play className="w-5 h-5 fill-current shrink-0" />
-                        <span>{isPaused ? 'DAVOM' : 'OCHISH'}</span>
+                        <span>{isPaused ? t('DAVOM') : t('OCHISH')}</span>
                       </>
                     )}
                   </button>
@@ -1564,23 +1552,23 @@ export function TabletView({
                       isPaused
                         ? 'bg-amber-400 text-slate-950 border-white ring-2 ring-amber-300/60 shadow-lg cursor-default'
                         : pauseDisabled
-                          ? 'bg-[#0B1120] border-slate-800 text-slate-600 opacity-40 cursor-not-allowed'
+                          ? 'bg-canvas border-slate-800 text-slate-600 opacity-40 cursor-not-allowed'
                           : pauseSelected
                             ? 'bg-amber-400 text-slate-950 border-white ring-2 ring-white shadow-lg'
                             : pendingAction
-                              ? 'bg-[#0B1120] border-amber-900 text-amber-400/50 opacity-50 hover:opacity-100'
-                              : 'bg-[#0B1120] border-amber-400/80 text-amber-300 hover:bg-amber-400 hover:text-slate-950'
+                              ? 'bg-canvas border-amber-900 text-amber-400/50 opacity-50 hover:opacity-100'
+                              : 'bg-canvas border-amber-400/80 text-amber-300 hover:bg-amber-400 hover:text-slate-950'
                     }`}
                   >
                     {isPaused ? (
                       <>
                         <CheckCircle2 className="w-5 h-5 shrink-0" />
-                        <span>PAUZADA</span>
+                        <span>{t('PAUZADA')}</span>
                       </>
                     ) : (
                       <>
                         <Pause className="w-5 h-5 fill-current shrink-0" />
-                        <span>TO‘XTATISH</span>
+                        <span>{t('TO‘XTATISH')}</span>
                       </>
                     )}
                   </button>
@@ -1595,19 +1583,19 @@ export function TabletView({
                         : closeSelected
                           ? 'bg-rose-500 text-white border-white ring-2 ring-white shadow-lg'
                           : pendingAction
-                            ? 'bg-[#0B1120] border-rose-950 text-rose-400/50 opacity-50 hover:opacity-100'
-                            : 'bg-[#0B1120] border-rose-500/80 text-rose-300 hover:bg-rose-500 hover:text-white'
+                            ? 'bg-canvas border-rose-950 text-rose-400/50 opacity-50 hover:opacity-100'
+                            : 'bg-canvas border-rose-500/80 text-rose-300 hover:bg-rose-500 hover:text-white'
                     }`}
                   >
                     {closeDisabled ? (
                       <>
                         <Lock className="w-5 h-5 shrink-0" />
-                        <span>YOPILGAN</span>
+                        <span>{t('YOPILGAN')}</span>
                       </>
                     ) : (
                       <>
                         <Square className="w-5 h-5 fill-current shrink-0" />
-                        <span>YOPISH</span>
+                        <span>{t('YOPISH')}</span>
                       </>
                     )}
                   </button>
@@ -1636,21 +1624,21 @@ export function TabletView({
                         }`}
                       >
                         {pendingAction === 'open'
-                          ? 'Suv ochishni tasdiqlash'
+                          ? t('Suv ochishni tasdiqlash')
                           : pendingAction === 'pause'
-                            ? 'Suvni to‘xtatish (pauza)'
-                            : 'Suvni yakuniy yopish'}
+                            ? t('Suvni to‘xtatish (pauza)')
+                            : t('Suvni yakuniy yopish')}
                       </span>
                       <div className="flex items-center gap-2">
                         {data.settings.blockGallery && (
                           <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-600 text-[11px] font-medium text-slate-200 whitespace-nowrap">
-                            Foto majburiy
+                            {t('Foto majburiy')}
                           </span>
                         )}
                         <button
                           type="button"
                           onClick={cancelActionPanel}
-                          aria-label="Yopish"
+                          aria-label={t('Yopish')}
                           className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 inline-flex items-center justify-center"
                         >
                           <X className="w-4 h-4" />
@@ -1663,9 +1651,9 @@ export function TabletView({
                         {/* Duration */}
                         <div className="space-y-2.5">
                           <div className="flex items-center justify-between text-base">
-                            <span className="font-bold text-white">Muddat</span>
+                            <span className="font-bold text-white">{t('Muddat')}</span>
                             <span className="font-mono text-sky-300 font-semibold">
-                              {Math.max(1, Math.round(Number(customDays) || durationDays))} kun
+                              {t('{n} kun', { n: Math.max(1, Math.round(Number(customDays) || durationDays)) })}
                             </span>
                           </div>
                           <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
@@ -1682,10 +1670,10 @@ export function TabletView({
                                   className={`h-12 rounded-xl text-sm font-semibold border-2 transition-all ${
                                     active
                                       ? 'bg-sky-400 text-slate-950 border-white ring-2 ring-sky-300/60 shadow'
-                                      : 'bg-[#0B1120] text-slate-100 border-slate-700 hover:border-sky-400'
+                                      : 'bg-canvas text-slate-100 border-slate-700 hover:border-sky-400'
                                   }`}
                                 >
-                                  {d} kun
+                                  {t('{n} kun', { n: d })}
                                 </button>
                               );
                             })}
@@ -1696,9 +1684,20 @@ export function TabletView({
                             max={365}
                             value={customDays}
                             onChange={(e) => setCustomDays(e.target.value)}
-                            placeholder="Boshqa kun soni..."
-                            className="w-full h-12 px-4 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                            placeholder={t('Boshqa kun soni...')}
+                            className="w-full h-12 px-4 rounded-xl bg-canvas border-2 border-slate-700 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
                           />
+                        </div>
+
+                        <div className="space-y-2.5">
+                          <FlowInput
+                            key={selectedFarmer.id}
+                            label={t('Necha litr suv ochildi? (l/s)')}
+                            value={flowInput}
+                            onChange={setFlowInput}
+                            previous={previousFlow}
+                          />
+                          <PlaceHint farmerId={selectedFarmer.id} balance={placeOf(selectedFarmer)} entered={parseFlow(flowInput)} />
                         </div>
 
                         {/* Crop & Split-Plot Selection + Inline Worker Editor */}
@@ -1706,10 +1705,10 @@ export function TabletView({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <label className="text-base font-bold text-white">
                               {selectedFarmerPlots.length > 1
-                                ? 'Qaysi bo‘lak?'
-                                : 'Ekin turi'}
+                                ? t('Qaysi bo‘lak?')
+                                : t('Ekin turi')}
                             </label>
-                            <button
+                            {selectedFarmer.areaHa > 0 && <button
                               type="button"
                               onClick={() =>
                                 editingPlots ? closePlotEditor() : openPlotEditor(selectedFarmer)
@@ -1717,209 +1716,25 @@ export function TabletView({
                               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border-2 text-xs sm:text-sm font-semibold transition-all ${
                                 editingPlots
                                   ? 'bg-slate-700 border-slate-400 text-white'
-                                  : 'bg-[#0B1120] border-emerald-400/80 text-emerald-300 hover:bg-emerald-500/20'
+                                  : 'bg-canvas border-emerald-400/80 text-emerald-300 hover:bg-emerald-500/20'
                               }`}
                             >
                               {editingPlots ? (
                                 <>
                                   <X className="w-3.5 h-3.5" />
-                                  Muharrirni yopish
+                                  {t('Muharrirni yopish')}
                                 </>
                               ) : (
                                 <>
                                   <Pencil className="w-3.5 h-3.5" />
-                                  Ekin / ga kiritish
+                                  {t('Ekin / ga kiritish')}
                                 </>
                               )}
-                            </button>
+                            </button>}
                           </div>
 
                           {editingPlots ? (
-                            <div
-                              ref={plotEditorRef}
-                              className="p-3.5 sm:p-4 rounded-2xl bg-[#0B1120] border-2 border-emerald-500/60 space-y-3"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-sm sm:text-base font-semibold text-white">
-                                  Maydon bo‘laklari
-                                </span>
-                                {(() => {
-                                  const rem =
-                                    Math.round((selectedFarmer.areaHa - draftPlotsTotalHa) * 10) /
-                                    10;
-                                  const over = rem < -0.05;
-                                  return (
-                                    <span
-                                      className={`px-3 py-1 rounded-lg font-mono text-xs sm:text-sm font-semibold border ${
-                                        over
-                                          ? 'bg-rose-500/20 border-rose-400 text-rose-200'
-                                          : Math.abs(rem) <= 0.05
-                                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                                            : 'bg-amber-500/20 border-amber-400 text-amber-200'
-                                      }`}
-                                    >
-                                      {draftPlotsTotalHa} / {selectedFarmer.areaHa} ga
-                                      {over
-                                        ? ` (+${Math.abs(rem)} oshdi)`
-                                        : rem > 0.05
-                                          ? ` (${rem} qoldi)`
-                                          : ''}
-                                    </span>
-                                  );
-                                })()}
-                              </div>
-
-                              <div className="space-y-2.5">
-                                {draftPlots.map((row, idx) => {
-                                  const dotColor = getCropColor(
-                                    resolveDraftRowCrop(row) || 'Paxta',
-                                    idx
-                                  );
-                                  return (
-                                    <div
-                                      key={row.id}
-                                      className="p-3 rounded-xl bg-slate-900 border border-slate-700 space-y-2"
-                                    >
-                                      <div className="flex items-center gap-2">
-                                        <span
-                                          className="w-4 h-4 rounded-full shrink-0 ring-2 ring-white/80"
-                                          style={{ backgroundColor: dotColor }}
-                                        />
-                                        <select
-                                          value={row.selected}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            setDraftPlots((prev) =>
-                                              prev.map((r) =>
-                                                r.id === row.id ? { ...r, selected: val } : r
-                                              )
-                                            );
-                                            setPlotEditError(null);
-                                          }}
-                                          className="flex-1 min-w-0 h-12 px-3 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base font-bold text-white focus:outline-none focus:border-emerald-400"
-                                        >
-                                          {CROP_CATEGORIES.map((cat) => (
-                                            <optgroup key={cat.label} label={cat.label}>
-                                              {cat.items.map((crop) => (
-                                                <option key={crop} value={crop}>
-                                                  {crop}
-                                                </option>
-                                              ))}
-                                            </optgroup>
-                                          ))}
-                                          <option value={OTHER_CROP_VALUE}>
-                                            Boshqa ekin (yozish)
-                                          </option>
-                                        </select>
-                                        {draftPlots.length > 1 && (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setDraftPlots((prev) =>
-                                                prev.filter((r) => r.id !== row.id)
-                                              );
-                                              setPlotEditError(null);
-                                            }}
-                                            aria-label="O‘chirish"
-                                            className="w-12 h-12 shrink-0 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/50 text-rose-300 inline-flex items-center justify-center"
-                                          >
-                                            <Trash2 className="w-5 h-5" />
-                                          </button>
-                                        )}
-                                      </div>
-                                      {row.selected === OTHER_CROP_VALUE && (
-                                        <input
-                                          type="text"
-                                          value={row.custom}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            setDraftPlots((prev) =>
-                                              prev.map((r) =>
-                                                r.id === row.id ? { ...r, custom: val } : r
-                                              )
-                                            );
-                                            setPlotEditError(null);
-                                          }}
-                                          maxLength={60}
-                                          placeholder="Ekin nomini yozing..."
-                                          className="w-full h-12 px-3 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
-                                        />
-                                      )}
-                                      <div className="flex items-center gap-2">
-                                        <span className="text-sm font-bold text-slate-300 shrink-0">
-                                          Maydon:
-                                        </span>
-                                        <input
-                                          type="number"
-                                          step="0.1"
-                                          min="0.1"
-                                          max={selectedFarmer.areaHa}
-                                          value={row.areaHa}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            setDraftPlots((prev) =>
-                                              prev.map((r) =>
-                                                r.id === row.id ? { ...r, areaHa: val } : r
-                                              )
-                                            );
-                                            setPlotEditError(null);
-                                          }}
-                                          placeholder="0.0"
-                                          className="flex-1 h-12 px-3 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base font-mono font-semibold text-sky-300 focus:outline-none focus:border-emerald-400"
-                                        />
-                                        <span className="text-base font-semibold text-slate-200 w-8">
-                                          ga
-                                        </span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-
-                              <div className="grid grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  disabled={draftPlots.length >= 10}
-                                  onClick={addDraftPlotRow}
-                                  className="h-12 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border-2 border-slate-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5"
-                                >
-                                  <Plus className="w-4 h-4" />
-                                  Ekin qo‘shish
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={splitDraftPlotsEqually}
-                                  className="h-12 rounded-xl bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 text-sky-300 text-sm font-semibold"
-                                >
-                                  Teng bo‘lish
-                                </button>
-                              </div>
-
-                              {plotEditError && (
-                                <p className="text-sm font-bold text-rose-300 bg-rose-500/15 border border-rose-500/40 rounded-xl px-3 py-2">
-                                  {plotEditError}
-                                </p>
-                              )}
-
-                              <div className="grid grid-cols-2 gap-2 pt-1">
-                                <button
-                                  type="button"
-                                  disabled={plotSaving}
-                                  onClick={() => void saveStandalonePlots()}
-                                  className="h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-1.5"
-                                >
-                                  <Check className="w-4 h-4" />
-                                  {plotSaving ? 'Saqlanmoqda...' : 'Ekinni saqlash'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={closePlotEditor}
-                                  className="h-12 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-sm"
-                                >
-                                  Bekor
-                                </button>
-                              </div>
-                            </div>
+                            plotEditor
                           ) : selectedFarmerPlots.length > 1 ? (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                               {selectedFarmerPlots.map((plot) => {
@@ -1932,7 +1747,7 @@ export function TabletView({
                                     className={`min-h-[54px] px-4 py-2 rounded-xl border-2 text-left flex items-center justify-between gap-2 transition-all ${
                                       active
                                         ? 'bg-slate-800 text-white border-white ring-2 ring-emerald-400 shadow-lg font-semibold'
-                                        : 'bg-[#0B1120] border-slate-700 text-slate-200 hover:border-slate-400 font-bold'
+                                        : 'bg-canvas border-slate-700 text-slate-200 hover:border-slate-400 font-bold'
                                     }`}
                                   >
                                     <span className="inline-flex items-center gap-2.5 min-w-0">
@@ -1945,7 +1760,7 @@ export function TabletView({
                                         style={{ backgroundColor: plot.color || '#10B981' }}
                                       />
                                       <span className="text-sm sm:text-base truncate">
-                                        {shortCropLabel(plot.cropType)}
+                                        {tData(shortCropLabel(plot.cropType))}
                                       </span>
                                     </span>
                                     <span
@@ -1953,7 +1768,7 @@ export function TabletView({
                                         active ? 'text-emerald-300' : 'text-sky-300'
                                       }`}
                                     >
-                                      {plot.areaHa} ga
+                                      {haText(plot.areaHa)}
                                     </span>
                                   </button>
                                 );
@@ -1964,16 +1779,16 @@ export function TabletView({
                                 className={`min-h-[54px] px-4 py-2 rounded-xl border-2 text-left flex items-center justify-between gap-2 transition-all ${
                                   selectedPlotId === '__all__'
                                     ? 'bg-sky-400 text-slate-950 border-white ring-2 ring-sky-300/70 font-semibold'
-                                    : 'bg-[#0B1120] border-slate-700 text-slate-200 hover:border-slate-400 font-bold'
+                                    : 'bg-canvas border-slate-700 text-slate-200 hover:border-slate-400 font-bold'
                                 }`}
                               >
-                                <span className="text-sm sm:text-base">Butun dala</span>
+                                <span className="text-sm sm:text-base">{t('Butun dala')}</span>
                                 <span
                                   className={`font-mono tabular-nums text-sm ${
                                     selectedPlotId === '__all__' ? 'text-slate-950' : 'text-sky-300'
                                   }`}
                                 >
-                                  {selectedFarmer.areaHa} ga
+                                  {haText(selectedFarmer.areaHa)}
                                 </span>
                               </button>
                             </div>
@@ -1982,19 +1797,20 @@ export function TabletView({
                               <select
                                 value={selectedCrop}
                                 onChange={(e) => setSelectedCrop(e.target.value)}
-                                className="w-full h-12 px-4 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base font-bold text-slate-100 focus:outline-none focus:border-emerald-400"
+                                className="w-full h-12 px-4 rounded-xl bg-canvas border-2 border-slate-700 text-base font-bold text-slate-100 focus:outline-none focus:border-emerald-400"
                               >
+                                {!selectedCrop && <option value="">{t('Ekinni tanlang')}</option>}
                                 {CROP_CATEGORIES.map((cat) => (
-                                  <optgroup key={cat.label} label={cat.label}>
+                                  <optgroup key={cat.label} label={tData(cat.label)}>
                                     {cat.items.map((crop) => (
                                       <option key={crop} value={crop}>
-                                        {crop}
+                                        {tData(crop)}
                                       </option>
                                     ))}
                                   </optgroup>
                                 ))}
                                 <option value={OTHER_CROP_VALUE}>
-                                  Boshqa ekin (qo‘lda kiritish)
+                                  {t('Boshqa ekin (qo‘lda kiritish)')}
                                 </option>
                               </select>
                               {selectedCrop === OTHER_CROP_VALUE && (
@@ -2003,8 +1819,8 @@ export function TabletView({
                                   value={customCrop}
                                   onChange={(e) => setCustomCrop(e.target.value)}
                                   maxLength={60}
-                                  placeholder="Ekin nomini yozing..."
-                                  className="w-full h-12 px-4 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                                  placeholder={t('Ekin nomini yozing...')}
+                                  className="w-full h-12 px-4 rounded-xl bg-canvas border-2 border-slate-700 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
                                 />
                               )}
                             </div>
@@ -2015,66 +1831,22 @@ export function TabletView({
 
                     {/* Live Camera Capture */}
                     <div className="space-y-2">
-                      {photoDataUrl ? (
-                        <div className="relative rounded-2xl overflow-hidden border-2 border-slate-700">
-                          <img
-                            src={photoDataUrl}
-                            alt="Jonli kamera foto-isboti"
-                            className="w-full max-h-96 object-contain bg-black"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPhotoDataUrl('');
-                              void startLiveCamera();
-                            }}
-                            className="absolute bottom-3 right-3 px-3.5 py-2 rounded-xl bg-slate-950/90 text-sm font-bold text-white border border-slate-500"
-                          >
-                            Qayta olish
-                          </button>
-                        </div>
-                      ) : cameraActive ? (
-                        <div className="space-y-2.5">
-                          <video
-                            ref={videoRef}
-                            playsInline
-                            muted
-                            className="w-full h-56 object-cover rounded-2xl bg-black border-2 border-slate-700"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void captureWatermarkedPhoto()}
-                            className="w-full h-13 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-semibold text-base inline-flex items-center justify-center gap-2"
-                          >
-                            <Camera className="w-5 h-5" />
-                            Rasmga olish
-                          </button>
-                        </div>
-                      ) : locating ? (
-                        <div className="h-24 rounded-2xl bg-[#0B1120] border-2 border-sky-400/60 text-sky-200 text-sm font-semibold flex flex-col items-center justify-center gap-1.5 px-4 text-center">
-                          <MapPin className="w-6 h-6 text-sky-400 animate-pulse" />
-                          Rasm olindi. Aniq joy GPS orqali aniqlanmoqda, shu yerda turing...
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void startLiveCamera()}
-                          className="w-full h-24 rounded-2xl bg-[#0B1120] border-2 border-dashed border-sky-400/60 hover:border-sky-300 hover:bg-sky-500/10 text-sky-200 text-base font-bold flex flex-col items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <Camera className="w-6 h-6 text-sky-400" />
-                          Jonli kamerani ochish
-                        </button>
-                      )}
-                      {cameraError && (
-                        <p className="text-sm font-bold text-rose-400">{cameraError}</p>
-                      )}
+                      <LiveCamera
+                        caption={`${selectedFarmer.name} (${selectedFarmer.contourNumber})`}
+                        place={selectedFarmer}
+                        profile={profile!}
+                        gps={gps}
+                        requireGps={data.settings.requireGpsStamp}
+                        shots={shots}
+                        onShots={setShots}
+                        onBusy={setLocating}
+                      />
                       {shownFix &&
                         distanceToField(shownFix.lat, shownFix.lng, selectedFarmer) > data.settings.geofenceMaxMeters && (
                           <p className="text-sm text-amber-300">
-                            {photoDataUrl ? 'Rasm daladan' : 'Siz daladan'}{' '}
-                            {formatM3(distanceToField(shownFix.lat, shownFix.lng, selectedFarmer))} m uzoqda
-                            {photoDataUrl ? ' olingan.' : 'siz.'}
-                            Rasm olingan joy xaritada belgilanadi va dispetcher tekshiradi.
+                            {t(shots.length > 0 ? 'Rasm daladan {m} m uzoqda olingan. Joyi xaritada belgilanadi va dispetcher tekshiradi.' : 'Siz daladan {m} m uzoqdasiz. Rasm joyi xaritada belgilanadi va dispetcher tekshiradi.', {
+                              m: formatM3(distanceToField(shownFix.lat, shownFix.lng, selectedFarmer)),
+                            })}
                           </p>
                         )}
                     </div>
@@ -2083,7 +1855,7 @@ export function TabletView({
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <label className="text-base font-bold text-white">
-                          Sabab
+                          {t('Sabab')}
                         </label>
                         <button
                           type="button"
@@ -2091,7 +1863,7 @@ export function TabletView({
                           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-sm font-bold transition-colors ${
                             listening
                               ? 'bg-rose-500/20 border-rose-400 text-rose-200'
-                              : 'bg-[#0B1120] border-slate-700 text-sky-300 hover:border-sky-400'
+                              : 'bg-canvas border-slate-700 text-sky-300 hover:border-sky-400'
                           }`}
                         >
                           {listening ? (
@@ -2099,7 +1871,7 @@ export function TabletView({
                           ) : (
                             <Mic className="w-4 h-4" />
                           )}
-                          {listening ? 'Tinglanmoqda...' : 'Ovoz bilan'}
+                          {listening ? t('Tinglanmoqda...') : t('Ovoz bilan')}
                         </button>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -2113,10 +1885,10 @@ export function TabletView({
                               className={`h-11 px-3.5 rounded-xl border-2 text-sm font-bold transition-all ${
                                 active
                                   ? 'bg-sky-400 text-slate-950 border-white ring-2 ring-sky-300/60 font-semibold'
-                                  : 'bg-[#0B1120] border-slate-700 text-slate-200 hover:border-sky-400'
+                                  : 'bg-canvas border-slate-700 text-slate-200 hover:border-sky-400'
                               }`}
                             >
-                              {opt}
+                              {tData(opt)}
                             </button>
                           );
                         })}
@@ -2125,8 +1897,8 @@ export function TabletView({
                         type="text"
                         value={REASON_OPTIONS[pendingAction].includes(reason) ? '' : reason}
                         onChange={(e) => setReason(e.target.value)}
-                        placeholder="Boshqa sabab yozing (ixtiyoriy)..."
-                        className="w-full h-12 px-4 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                        placeholder={t('Boshqa sabab yozing (ixtiyoriy)...')}
+                        className="w-full h-12 px-4 rounded-xl bg-canvas border-2 border-slate-700 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
                       />
                     </div>
 
@@ -2135,7 +1907,7 @@ export function TabletView({
                       <button
                         type="button"
                         onClick={() => void confirmAction()}
-                        disabled={saving}
+                        disabled={saving || locating}
                         className={`h-14 rounded-xl disabled:opacity-60 font-semibold text-base inline-flex items-center justify-center gap-2 border-2 border-white/80 shadow-lg transition-all ${
                           pendingAction === 'open'
                             ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
@@ -2146,212 +1918,58 @@ export function TabletView({
                       >
                         <Check className="w-5 h-5" />
                         {saving
-                          ? 'Saqlanmoqda...'
+                          ? t('Saqlanmoqda...')
                           : pendingAction === 'open'
-                            ? 'Ochishni tasdiqlash'
+                            ? t('Ochishni tasdiqlash')
                             : pendingAction === 'pause'
-                              ? 'To‘xtatish'
-                              : 'Yopishni tasdiqlash'}
+                              ? t('To‘xtatish')
+                              : t('Yopishni tasdiqlash')}
                       </button>
                       <button
                         type="button"
                         onClick={cancelActionPanel}
-                        className="h-14 rounded-xl bg-[#0B1120] hover:bg-slate-800 border-2 border-slate-600 text-slate-100 font-bold text-base"
+                        className="h-14 rounded-xl bg-canvas hover:bg-slate-800 border-2 border-slate-600 text-slate-100 font-bold text-base"
                       >
-                        Bekor qilish
+                        {t('Bekor qilish')}
                       </button>
                     </div>
                   </div>
                 )}
 
                 {/* Standalone inline crop/hectare editor (when opened from header button) */}
-                {!pendingAction && editingPlots && (
-                  <div
-                    ref={plotEditorRef}
-                    className="p-4 sm:p-5 rounded-2xl bg-[#0B1120] border-2 border-emerald-500/70 space-y-3 shadow-xl scroll-mt-4"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-base font-semibold text-white">
-                        Ekin va gektarlarni kiritish
-                      </span>
-                      {(() => {
-                        const rem =
-                          Math.round((selectedFarmer.areaHa - draftPlotsTotalHa) * 10) / 10;
-                        const over = rem < -0.05;
-                        return (
-                          <span
-                            className={`px-3 py-1 rounded-lg font-mono text-xs sm:text-sm font-semibold border ${
-                              over
-                                ? 'bg-rose-500/20 border-rose-400 text-rose-200'
-                                : Math.abs(rem) <= 0.05
-                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                                  : 'bg-amber-500/20 border-amber-400 text-amber-200'
-                            }`}
-                          >
-                            {draftPlotsTotalHa} / {selectedFarmer.areaHa} ga
-                            {over
-                              ? ` (+${Math.abs(rem)} oshdi)`
-                              : rem > 0.05
-                                ? ` (${rem} qoldi)`
-                                : ''}
-                          </span>
-                        );
-                      })()}
-                    </div>
+                {!pendingAction && editingPlots && plotEditor}
 
-                    <div className="space-y-2.5">
-                      {draftPlots.map((row, idx) => {
-                        const dotColor = getCropColor(resolveDraftRowCrop(row) || 'Paxta', idx);
-                        return (
-                          <div
-                            key={row.id}
-                            className="p-3 rounded-xl bg-slate-900 border border-slate-700 space-y-2"
-                          >
-                            <div className="flex items-center gap-2">
-                              <span
-                                className="w-4 h-4 rounded-full shrink-0 ring-2 ring-white/80"
-                                style={{ backgroundColor: dotColor }}
-                              />
-                              <select
-                                value={row.selected}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setDraftPlots((prev) =>
-                                    prev.map((r) =>
-                                      r.id === row.id ? { ...r, selected: val } : r
-                                    )
-                                  );
-                                  setPlotEditError(null);
-                                }}
-                                className="flex-1 min-w-0 h-12 px-3 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base font-bold text-white focus:outline-none focus:border-emerald-400"
-                              >
-                                {CROP_CATEGORIES.map((cat) => (
-                                  <optgroup key={cat.label} label={cat.label}>
-                                    {cat.items.map((crop) => (
-                                      <option key={crop} value={crop}>
-                                        {crop}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                ))}
-                                <option value={OTHER_CROP_VALUE}>Boshqa ekin (yozish)</option>
-                              </select>
-                              {draftPlots.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDraftPlots((prev) => prev.filter((r) => r.id !== row.id));
-                                    setPlotEditError(null);
-                                  }}
-                                  aria-label="O‘chirish"
-                                  className="w-12 h-12 shrink-0 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/50 text-rose-300 inline-flex items-center justify-center"
-                                >
-                                  <Trash2 className="w-5 h-5" />
-                                </button>
-                              )}
-                            </div>
-                            {row.selected === OTHER_CROP_VALUE && (
-                              <input
-                                type="text"
-                                value={row.custom}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setDraftPlots((prev) =>
-                                    prev.map((r) =>
-                                      r.id === row.id ? { ...r, custom: val } : r
-                                    )
-                                  );
-                                  setPlotEditError(null);
-                                }}
-                                maxLength={60}
-                                placeholder="Ekin nomini yozing..."
-                                className="w-full h-12 px-3 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
-                              />
-                            )}
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-bold text-slate-300 shrink-0">
-                                Maydon:
-                              </span>
-                              <input
-                                type="number"
-                                step="0.1"
-                                min="0.1"
-                                max={selectedFarmer.areaHa}
-                                value={row.areaHa}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setDraftPlots((prev) =>
-                                    prev.map((r) =>
-                                      r.id === row.id ? { ...r, areaHa: val } : r
-                                    )
-                                  );
-                                  setPlotEditError(null);
-                                }}
-                                placeholder="0.0"
-                                className="flex-1 h-12 px-3 rounded-xl bg-[#0B1120] border-2 border-slate-700 text-base font-mono font-semibold text-sky-300 focus:outline-none focus:border-emerald-400"
-                              />
-                              <span className="text-base font-semibold text-slate-200 w-8">ga</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                {isOpen && !pendingAction && profile && (
+                  <RemeasurePanel
+                    key={selectedFarmer.id}
+                    farmer={selectedFarmer}
+                    profile={profile}
+                    isLocal={isLocalSession}
+                    gps={gps}
+                    balance={placeOf(selectedFarmer)}
+                    onDone={setFeedback}
+                  />
+                )}
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={draftPlots.length >= 10}
-                        onClick={addDraftPlotRow}
-                        className="h-12 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border-2 border-slate-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5"
-                      >
-                        <Plus className="w-4 h-4" />
-                        Ekin qo‘shish
-                      </button>
-                      <button
-                        type="button"
-                        onClick={splitDraftPlotsEqually}
-                        className="h-12 rounded-xl bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 text-sky-300 text-sm font-semibold"
-                      >
-                        Teng bo‘lish
-                      </button>
-                    </div>
-
-                    {plotEditError && (
-                      <p className="text-sm font-bold text-rose-300 bg-rose-500/15 border border-rose-500/40 rounded-xl px-3 py-2">
-                        {plotEditError}
-                      </p>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={plotSaving}
-                        onClick={() => void saveStandalonePlots()}
-                        className="h-13 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-base inline-flex items-center justify-center gap-1.5"
-                      >
-                        <Check className="w-5 h-5" />
-                        {plotSaving ? 'Saqlanmoqda...' : 'Saqlash'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={closePlotEditor}
-                        className="h-13 rounded-xl bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 text-slate-100 font-bold text-base"
-                      >
-                        Bekor qilish
-                      </button>
-                    </div>
-                  </div>
+                {!pendingAction && profile && isLocalSession && (
+                  <TabletCorrection
+                    key={`fix_${selectedFarmer.id}`}
+                    farmer={selectedFarmer}
+                    data={data}
+                    profile={profile}
+                    onDone={setFeedback}
+                  />
                 )}
 
                 {/* Clean water meter box */}
-                <div className="p-4 rounded-xl bg-[#0B1120] border border-slate-700/80 space-y-2.5">
+                <div className="p-4 rounded-xl bg-canvas border border-slate-700/80 space-y-2.5">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <span className="text-3xl sm:text-4xl font-semibold font-mono tabular-nums text-white tracking-tight">
                       {formatM3(selectedLive.liveUsedM3)}{' '}
-                      <span className="text-lg text-sky-400 font-medium">m³</span>
+                      <span className="text-lg text-sky-400 font-medium">{t('m³')}</span>
                     </span>
                     <span className="text-xs sm:text-sm font-mono font-medium tabular-nums text-slate-300">
-                      Limit: {formatM3(selectedFarmer.seasonalLimitM3)}
+                      {t('Limit')}: {limitText(selectedFarmer.seasonalLimitM3)}
                     </span>
                   </div>
                   <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
@@ -2368,33 +1986,33 @@ export function TabletView({
                   </div>
                   <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800">
                     <div>
-                      <div className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">Vaqt</div>
+                      <div className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">{t('Vaqt')}</div>
                       <div className="text-base font-mono font-semibold tabular-nums text-white mt-0.5">
                         {isClosed ? '—' : formatDuration(selectedLive.totalSec)}
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">Tezlik</div>
+                      <div className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">{t('Tezlik')}</div>
                       <div className="text-base font-mono font-semibold tabular-nums text-sky-300 mt-0.5">
-                        {selectedLive.flowLps} l/sek
+                        {selectedLive.flowLps} {t('l/s')}
                       </div>
                     </div>
                   </div>
                 </div>
 
                 {/* Real satellite contour map + multi-crop splits (collapsed by default) */}
-                <div className="rounded-xl bg-[#0B1120] border border-slate-700/80 overflow-hidden">
+                <div className="rounded-xl bg-canvas border border-slate-700/80 overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setShowMap((v) => !v)}
-                    className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-sm font-medium hover:bg-[#141d2e] transition-colors"
+                    className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-sm font-medium hover:bg-elevated transition-colors"
                   >
                     <span className="text-slate-100 inline-flex items-center gap-2">
                       <MapPin className="w-4 h-4 text-sky-400" />
-                      Dala xaritasi
+                      {t('Dala xaritasi')}
                     </span>
                     <span className="inline-flex items-center gap-1 text-xs font-medium text-sky-300">
-                      {showMap ? 'Yashirish' : 'Ochish'}
+                      {showMap ? t('Yashirish') : t('Ochish')}
                       {showMap ? (
                         <ChevronUp className="w-4 h-4" />
                       ) : (
@@ -2419,14 +2037,14 @@ export function TabletView({
                 {/* Recent history */}
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-slate-300">
-                    Oxirgi harakatlar
+                    {t('Oxirgi harakatlar')}
                   </div>
                   {farmerHistory.length === 0 ? (
                     <p className="text-xs text-slate-400 py-2">
-                      Harakatlar hali yo‘q. Yuqoridagi faol tugmalardan birini bosing.
+                      {t('Harakatlar hali yo‘q. Yuqoridagi faol tugmalardan birini bosing.')}
                     </p>
                   ) : (
-                    <div className="divide-y divide-[#1E293B] rounded-xl bg-[#0B1120] border border-[#1E293B] px-3.5">
+                    <div className="divide-y divide-line rounded-xl bg-canvas border border-line px-3.5">
                       {farmerHistory.map((act) => (
                         <div
                           key={act.id}
@@ -2435,19 +2053,21 @@ export function TabletView({
                           <div className="min-w-0">
                             <div className="font-medium text-slate-100">
                               {act.actionType === 'open'
-                                ? `Suv ochildi${act.plannedDurationDays ? ` (${act.plannedDurationDays} kun)` : ''}`
+                                ? `${t('Suv ochildi')}: ${act.flowRateLps} ${t('l/s')}${act.plannedDurationDays ? ` (${t('{n} kun', { n: act.plannedDurationDays })})` : ''}`
+                                : act.actionType === 'measure'
+                                  ? t('O‘lchov')
                                 : act.actionType === 'pause'
-                                  ? 'Suv to‘xtatildi'
-                                  : 'Suv yopildi'}
+                                  ? t('Suv to‘xtatildi')
+                                  : t('Suv yopildi')}
                               {' · '}
-                              <span className="text-slate-300 font-normal">{act.reason}</span>
+                              <span className="text-slate-300 font-normal">{tData(act.reason)}</span>
                             </div>
                             <div className="text-slate-400 mt-0.5 text-[11px] font-mono tabular-nums">
-                              {formatUzTimestamp(new Date(act.createdAt))} · {act.operatorName}
+                              {formatUzTimestamp(new Date(act.createdAt))} · {tName(act.operatorName)}
                             </div>
                           </div>
                           <span className="font-mono font-semibold tabular-nums text-sky-400 shrink-0 text-xs sm:text-sm">
-                            {formatM3(act.volumeM3)} m³
+                            {formatM3(act.volumeM3)} {t('m³')}
                           </span>
                         </div>
                       ))}
@@ -2460,30 +2080,22 @@ export function TabletView({
         })()
       ) : activeSection === 'map' ? (
         /* Screen 3: Dedicated Paxtachi District Map Tab */
-        <div className="bg-[#111827] border border-slate-700/80 rounded-2xl p-3 sm:p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <MapPin className="w-4 h-4 text-indigo-400" />
-              Paxtachi tumani dalalari xaritasi
-            </div>
-            <span className="text-xs text-slate-400 font-mono tabular-nums">
-              {filteredFarmers.length} ta dala
-            </span>
-          </div>
-          <PaxtachiFieldsMap
-            farmers={filteredFarmers}
-            onSelectFarmer={openFarmerDetail}
-            operatorGps={gps}
-            heightClass="h-[460px] sm:h-[540px]"
-            isOnline={isOnline}
-          />
-        </div>
+        <TabletFieldMap
+          data={data}
+          farmers={filteredFarmers}
+          profile={profile!}
+          isLocal={isLocalSession}
+          isOnline={isOnline}
+          gps={gps}
+          onSelectFarmer={openFarmerDetail}
+          onDone={setFeedback}
+        />
       ) : filteredFarmers.length === 0 ? (
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-10 text-center space-y-3">
+        <div className="bg-surface border border-line rounded-xl p-10 text-center space-y-3">
           <div className="text-sm text-slate-400">
             {activeSection === 'open_fields'
-              ? 'Hozircha suv ochilgan dala yo‘q.'
-              : 'Biriktirilgan fermerlar topilmadi.'}
+              ? t('Hozircha suv ochilgan dala yo‘q.')
+              : t('Biriktirilgan fermerlar topilmadi.')}
           </div>
           {activeSection === 'open_fields' && data.farmers.length > 0 && (
             <button
@@ -2491,7 +2103,7 @@ export function TabletView({
               onClick={() => setActiveSection('farmers')}
               className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors"
             >
-              Fermerlar ro‘yxatiga o‘tish
+              {t('Fermerlar ro‘yxatiga o‘tish')}
             </button>
           )}
         </div>
@@ -2512,20 +2124,20 @@ export function TabletView({
                 ? 'border-rose-500/70 bg-rose-500/[0.04]'
                 : activeSection === 'open_fields' && live.isSoon
                   ? 'border-amber-500/70 bg-amber-500/[0.04]'
-                  : 'border-[#1E293B] hover:border-sky-500/60';
+                  : 'border-line hover:border-sky-500/60';
 
             return (
               <button
                 key={farmer.id}
                 type="button"
                 onClick={() => openFarmerDetail(farmer.id)}
-                className={`w-full text-left bg-[#111827] border rounded-xl p-3.5 sm:p-4 space-y-2.5 transition-colors ${cardToneClass}`}
+                className={`w-full text-left bg-surface border rounded-xl p-3.5 sm:p-4 space-y-2.5 transition-colors ${cardToneClass}`}
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-base font-semibold text-white truncate">
-                        {farmer.name}
+                        {tName(farmer.name)}
                       </h3>
                       <span
                         className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
@@ -2541,28 +2153,28 @@ export function TabletView({
                         }`}
                       >
                         {isOpen && live.isExpired
-                          ? 'O‘TDI'
+                          ? t('O‘TDI')
                           : isOpen && live.isSoon
-                            ? 'TEZDA'
+                            ? t('TEZDA')
                             : isOpen
-                              ? 'OCHIQ'
+                              ? t('OCHIQ')
                               : farmer.status === 'paused'
-                                ? 'PAUZADA'
-                                : meta.label}
+                                ? t('PAUZADA')
+                                : t(meta.label)}
                       </span>
                     </div>
                     <div className="text-xs sm:text-sm font-medium text-sky-300 truncate">
-                      {farmer.contourNumber} · {farmer.areaHa} ga
+                      {farmer.contourNumber} · {haText(farmer.areaHa)}
                       <span className="text-slate-300 font-normal ml-2">
-                        {formatCropSplitSummary(farmer)}
+                        {cropText(farmer)}
                       </span>
                     </div>
                     <div className="text-xs text-slate-400">
                       {openCount > 0
-                        ? `${openCount}-marta`
+                        ? t('{n}-marta', { n: openCount })
                         : hasIrrigatedBefore
-                          ? 'Avval ichgan'
-                          : 'Ichmagan'}
+                          ? t('Avval ichgan')
+                          : t('Ichmagan')}
                       {lastOpenDate ? ` · ${lastOpenDate}` : ''}
                     </div>
                   </div>
@@ -2589,27 +2201,27 @@ export function TabletView({
                             <Clock className="w-3.5 h-3.5 shrink-0" />
                           )}
                           {live.isExpired
-                            ? 'Muddati o‘tdi!'
-                            : `Qoldi: ${formatDuration(live.remainingSec ?? 0)}`}
+                            ? t('Muddati o‘tdi!')
+                            : `${t('Qoldi')}: ${formatDuration(live.remainingSec ?? 0)}`}
                         </span>
                       </div>
                     ) : null}
 
                     <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800">
                       <div>
-                        <div className="text-[11px] font-medium text-slate-400">Vaqt</div>
+                        <div className="text-[11px] font-medium text-slate-400">{t('Vaqt')}</div>
                         <div className="text-xs sm:text-sm font-mono font-semibold tabular-nums text-white mt-0.5">
                           {formatDuration(live.totalSec)}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] font-medium text-slate-400">Sarf</div>
+                        <div className="text-[11px] font-medium text-slate-400">{t('Sarf')}</div>
                         <div className="text-xs sm:text-sm font-mono font-semibold tabular-nums text-white mt-0.5">
-                          {formatM3(live.liveUsedM3)} m³
+                          {formatM3(live.liveUsedM3)} {t('m³')}
                         </div>
                       </div>
                       <div className="text-right">
-                        <div className="text-[11px] font-medium text-slate-400">Tezlik</div>
+                        <div className="text-[11px] font-medium text-slate-400">{t('Tezlik')}</div>
                         <div className="text-xs sm:text-sm font-mono font-semibold tabular-nums text-sky-300 mt-0.5">
                           {live.flowLps} l/s
                         </div>
@@ -2624,14 +2236,14 @@ export function TabletView({
       )}
       {queueOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-[#111827] border border-[#1E293B] rounded-2xl overflow-hidden flex flex-col max-h-[85vh]">
-            <div className="px-5 py-4 border-b border-[#1E293B] flex items-center justify-between gap-2">
+          <div className="w-full max-w-lg bg-surface border border-line rounded-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-5 py-4 border-b border-line flex items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-slate-100">Oflayn navbat</h3>
+                <h3 className="text-sm font-semibold text-slate-100">{t('Oflayn navbat')}</h3>
                 <div className="text-xs text-slate-400">
                   {pendingItems.length > 0
-                    ? `${pendingItems.length} ta amal yuborilishini kutmoqda`
-                    : 'Barcha amallar yuborilgan'}
+                    ? t('{n} ta amal yuborilishini kutmoqda', { n: pendingItems.length })
+                    : t('Barcha amallar yuborilgan')}
                 </div>
               </div>
               <button
@@ -2647,27 +2259,27 @@ export function TabletView({
               {/* Pending items */}
               <div className="space-y-2.5">
                 <div className="text-xs font-semibold text-amber-300">
-                  Yuborilmagan ({pendingItems.length})
+                  {t('Yuborilmagan')} ({pendingItems.length})
                 </div>
                 {pendingItems.length === 0 ? (
-                  <div className="p-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-xs text-slate-400">
-                    Internet yo‘qligida saqlangan amallar shu yerda chiqadi.
+                  <div className="p-3 rounded-lg bg-canvas border border-line text-xs text-slate-400">
+                    {t('Internet yo‘qligida saqlangan amallar shu yerda chiqadi.')}
                   </div>
                 ) : (
                   pendingItems.map((item) => (
                     <div
                       key={item.key}
-                      className="flex items-center gap-3 p-3 rounded-xl bg-[#0B1120] border border-amber-500/30"
+                      className="flex items-center gap-3 p-3 rounded-xl bg-canvas border border-amber-500/30"
                     >
                       {item.photoDataUrl ? (
                         <img
                           src={item.photoDataUrl}
                           alt={item.detail}
-                          className="w-14 h-14 rounded-lg object-cover shrink-0 border border-[#1E293B]"
+                          className="w-14 h-14 rounded-lg object-cover shrink-0 border border-line"
                         />
                       ) : (
-                        <div className="w-14 h-14 rounded-lg bg-[#111827] border border-[#1E293B] flex items-center justify-center text-[11px] text-slate-400 shrink-0">
-                          Rasm yo‘q
+                        <div className="w-14 h-14 rounded-lg bg-surface border border-line flex items-center justify-center text-[11px] text-slate-400 shrink-0">
+                          {t('Rasm yo‘q')}
                         </div>
                       )}
                       <div className="min-w-0 flex-1 text-xs space-y-0.5">
@@ -2689,9 +2301,9 @@ export function TabletView({
               {syncedHistory.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-emerald-400">
-                    Oxirgi yuborilganlar
+                    {t('Oxirgi yuborilganlar')}
                   </div>
-                  <div className="divide-y divide-[#1E293B] rounded-xl bg-[#0B1120] border border-[#1E293B] px-3">
+                  <div className="divide-y divide-line rounded-xl bg-canvas border border-line px-3">
                     {syncedHistory.slice(0, 6).map((rec) => (
                       <div
                         key={rec.localId}
@@ -2699,14 +2311,14 @@ export function TabletView({
                       >
                         <div className="min-w-0">
                           <div className="text-slate-200 truncate">
-                            {rec.farmerName} ({rec.contourNumber})
+                            {tName(rec.farmerName)} ({rec.contourNumber})
                           </div>
-                          <div className="text-slate-500 truncate">{rec.reason}</div>
+                          <div className="text-slate-500 truncate">{tData(rec.reason)}</div>
                         </div>
                         <span
                           className={`font-medium text-right ${rec.rejected ? 'text-rose-400' : 'text-emerald-400 shrink-0'}`}
                         >
-                          {rec.rejected ? `Rad etildi: ${rec.rejected}` : 'Yuborildi'}
+                          {rec.rejected ? `${t('Rad etildi')}: ${tData(rec.rejected)}` : t('Yuborildi')}
                         </span>
                       </div>
                     ))}
@@ -2715,9 +2327,9 @@ export function TabletView({
               )}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-[#1E293B] flex items-center justify-between gap-2">
+            <div className="px-5 py-3.5 border-t border-line flex items-center justify-between gap-2">
               <span className={`text-xs ${isOnline ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {isOnline ? 'Internet bor' : 'Internet yo‘q'}
+                {isOnline ? t('Internet bor') : t('Internet yo‘q')}
               </span>
               <button
                 type="button"
@@ -2726,7 +2338,7 @@ export function TabletView({
                 className="h-9 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                {syncing ? 'Yuborilmoqda...' : 'Hozir yuborish'}
+                {syncing ? t('Yuborilmoqda...') : t('Hozir yuborish')}
               </button>
             </div>
           </div>
@@ -2734,20 +2346,20 @@ export function TabletView({
       )}
       {sosOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-[#111827] border border-rose-500/40 rounded-2xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="px-5 py-4 border-b border-[#1E293B] flex items-center justify-between gap-2">
+          <div className="w-full max-w-lg bg-surface border border-rose-500/40 rounded-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-5 py-4 border-b border-line flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/40 flex items-center justify-center text-rose-400">
                   <AlertTriangle className="w-4 h-4" />
                 </div>
                 <div>
                   <h3 className="text-sm font-semibold text-slate-100">
-                    Suv kelmadi / Avariya xabari
+                    {t('Suv kelmadi / Avariya xabari')}
                   </h3>
                   <div className="text-xs text-slate-400">
                     {isOnline
-                      ? 'Markaziy dispatcherga darhol yuboriladi'
-                      : 'Internet yo‘q: xabar aloqa kelgach yuboriladi'}
+                      ? t('Markaziy dispetcherga darhol yuboriladi')
+                      : t('Internet yo‘q: xabar aloqa kelgach yuboriladi')}
                   </div>
                 </div>
               </div>
@@ -2763,7 +2375,7 @@ export function TabletView({
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               <div className="space-y-2">
                 <div className="text-xs font-medium text-slate-300">
-                  Sababni tanlang
+                  {t('Sababni tanlang')}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {SOS_REASONS.map((r) => {
@@ -2776,10 +2388,10 @@ export function TabletView({
                         className={`h-10 px-3 rounded-lg border text-xs font-semibold text-left transition-all ${
                           active
                             ? 'bg-rose-500 text-white border-rose-400'
-                            : 'bg-[#0B1120] border-[#1E293B] text-slate-300 hover:border-rose-500/40'
+                            : 'bg-canvas border-line text-slate-300 hover:border-rose-500/40'
                         }`}
                       >
-                        {r}
+                        {tData(r)}
                       </button>
                     );
                   })}
@@ -2789,16 +2401,16 @@ export function TabletView({
               {data.farmers.length > 0 && (
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-300">
-                    Dala / Fermer
+                    {t('Dala / Fermer')}
                   </label>
                   <select
                     value={sosFarmerId}
                     onChange={(e) => setSosFarmerId(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100 focus:outline-none focus:border-rose-500"
+                    className="w-full h-10 px-3 rounded-lg bg-canvas border border-line text-sm text-slate-100 focus:outline-none focus:border-rose-500"
                   >
                     {data.farmers.map((f) => (
                       <option key={f.id} value={f.id}>
-                        {f.name} — {f.farmName} (Kontur {f.contourNumber})
+                        {tName(f.name)}{f.farmName !== f.name && ` — ${tName(f.farmName)}`} ({f.contourNumber})
                       </option>
                     ))}
                   </select>
@@ -2807,94 +2419,53 @@ export function TabletView({
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-300">
-                  Qo‘shimcha izoh (ixtiyoriy)
+                  {t('Qo‘shimcha izoh (ixtiyoriy)')}
                 </label>
                 <input
                   type="text"
                   value={sosNote}
                   onChange={(e) => setSosNote(e.target.value)}
                   maxLength={180}
-                  placeholder="Masalan: PK-24 yaqinida suv to‘xtab qoldi..."
-                  className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-500"
+                  placeholder={t('Masalan: PK-24 yaqinida suv to‘xtab qoldi...')}
+                  className="w-full h-10 px-3 rounded-lg bg-canvas border border-line text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-500"
                 />
               </div>
 
               {/* Optional live photo for emergency report */}
               <div className="space-y-2">
                 <div className="text-xs font-medium text-slate-300">
-                  Rasm (ixtiyoriy · jonli kamera)
+                  {t('Rasm (ixtiyoriy · jonli kamera)')}
                 </div>
-                {sosPhotoDataUrl ? (
-                  <div className="relative rounded-lg overflow-hidden border border-[#1E293B]">
-                    <img
-                      src={sosPhotoDataUrl}
-                      alt="Avariya foto"
-                      className="w-full h-44 object-cover"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSosPhotoDataUrl('');
-                        void startSosCamera();
-                      }}
-                      className="absolute top-2 right-2 px-2.5 py-1 rounded-md bg-slate-950/80 text-xs text-slate-100 border border-slate-700"
-                    >
-                      Qayta olish
-                    </button>
-                  </div>
-                ) : sosCameraActive ? (
-                  <div className="space-y-2">
-                    <video
-                      ref={sosVideoRef}
-                      playsInline
-                      muted
-                      className="w-full h-44 object-cover rounded-lg bg-black border border-[#1E293B]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void captureSosPhoto()}
-                      className="w-full h-10 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs inline-flex items-center justify-center gap-2"
-                    >
-                      <Camera className="w-4 h-4" />
-                      Rasmga olish
-                    </button>
-                  </div>
-                ) : locating ? (
-                  <div className="h-20 rounded-lg bg-[#0B1120] border border-rose-500/40 text-rose-300 text-xs font-medium flex items-center justify-center px-4 text-center">
-                    Rasm olindi. Joy aniqlanmoqda, shu yerda turing...
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void startSosCamera()}
-                    className="w-full h-20 rounded-lg bg-[#0B1120] border border-dashed border-rose-500/40 hover:border-rose-400 text-rose-300 text-xs font-medium flex flex-col items-center justify-center gap-1 transition-colors"
-                  >
-                    <Camera className="w-4 h-4" />
-                    Avariya rasmini olish (ixtiyoriy)
-                  </button>
-                )}
-                {sosCameraError && (
-                  <p className="text-xs text-rose-400">{sosCameraError}</p>
-                )}
+                <LiveCamera
+                  emergency
+                  caption={sosFarmer ? `${sosFarmer.name} (${sosFarmer.contourNumber})` : (profile?.assignedMassif ?? '')}
+                  place={sosFarmer ?? { id: 'sos', lat: 0, lng: 0, areaHa: 0 }}
+                  profile={profile!}
+                  gps={gps}
+                  requireGps={false}
+                  shots={sosShots}
+                  onShots={setSosShots}
+                  onBusy={setLocating}
+                />
               </div>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-[#1E293B] grid grid-cols-2 gap-2">
+            <div className="px-5 py-3.5 border-t border-line grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={sosSending || (locating && sosOpen)}
+                disabled={sosSending || locating}
                 onClick={() => void submitSosReport()}
                 className="h-11 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5"
               >
                 <AlertTriangle className="w-4 h-4" />
-                {sosSending ? 'Yuborilmoqda...' : 'Dispatcherga yuborish'}
+                {sosSending ? t('Yuborilmoqda...') : t('Dispetcherga yuborish')}
               </button>
               <button
                 type="button"
                 onClick={closeSosModal}
-                className="h-11 rounded-lg bg-[#0B1120] hover:bg-[#172033] border border-[#1E293B] text-slate-200 font-semibold text-xs"
+                className="h-11 rounded-lg bg-canvas hover:bg-elevated border border-line text-slate-200 font-semibold text-xs"
               >
-                Bekor qilish
+                {t('Bekor qilish')}
               </button>
             </div>
           </div>

@@ -1,23 +1,35 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Award,
+  BatteryFull,
   BatteryWarning,
+  Camera,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  FileText,
   KeyRound,
   MapPin,
+  Phone,
   Plus,
   Send,
   ShieldBan,
   ShieldCheck,
   Trash2,
   Users,
-  X,
+  Wifi,
 } from 'lucide-react';
+import { farmNameOf, haText, tabletTag, worksOn } from '../lib/fieldText';
 import { PAXTACHI_MASSIFS } from '../lib/crops';
+import { downloadCredentials } from '../lib/credentialsFile';
 import { recordAuditLog, saveDocRecord } from '../lib/dataOps';
 import { formatM3, formatUzTimestamp, localDateIso } from '../lib/geo';
+import { t, tData, tName, type TextKey } from '../lib/i18n';
 import {
   createManagedAccount,
+  createMissingAccounts,
   deleteManagedAccount,
+  fetchCredentials,
   fetchManagedAccounts,
   sendTelegramAlert,
   updateManagedAccount,
@@ -25,6 +37,23 @@ import {
 import type { ManagedAccount, UserProfile, UserRole } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useAuth } from './AuthProvider';
+import {
+  Avatar,
+  Badge,
+  BTN,
+  BTN_PRIMARY,
+  CARD,
+  FIELD,
+  Meter,
+  Modal,
+  Notice,
+  SectionHead,
+  Segments,
+  StatCard,
+  TH,
+} from './ui';
+
+const ROLE: Record<UserRole, TextKey> = { admin: 'Administrator', dispatcher: 'Dispetcher', operator: 'Dala xodimi' };
 
 interface TabletsViewProps {
   data: WorkspaceData;
@@ -33,7 +62,7 @@ interface TabletsViewProps {
 
 export function TabletsView({ data, globalSearch }: TabletsViewProps) {
   const { profile, isAdmin, isDispatcherOrAdmin, isLocalSession } = useAuth();
-  const [filter, setFilter] = useState<'all' | 'online' | 'low'>('all');
+  const [filter, setFilter] = useState<'all' | 'online' | 'low' | 'nologin'>('all');
   const [msgTarget, setMsgTarget] = useState<UserProfile | null>(null);
   const [farmersTarget, setFarmersTarget] = useState<UserProfile | null>(null);
   const [msgBody, setMsgBody] = useState('');
@@ -47,11 +76,17 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
   const [accPassword, setAccPassword] = useState('');
   const [accTabletId, setAccTabletId] = useState('');
   const [accMassif, setAccMassif] = useState(PAXTACHI_MASSIFS[0]);
+  /** Somebody of the staff list who is getting a login. */
+  const [accStaff, setAccStaff] = useState<UserProfile | null>(null);
   const [accRole, setAccRole] = useState<UserRole>('operator');
   const [accError, setAccError] = useState<string | null>(null);
   const [accSaving, setAccSaving] = useState(false);
   const [resetTarget, setResetTarget] = useState<ManagedAccount | null>(null);
   const [newPassword, setNewPassword] = useState('');
+
+  /** Passwords by account id while they are shown; empty most of the time, as others may see the screen. */
+  const [shownPasswords, setShownPasswords] = useState<Map<string, string | null> | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const loadAccounts = useCallback(async () => {
     if (!isLocalSession || !isDispatcherOrAdmin) return;
@@ -63,40 +98,48 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
     void loadAccounts();
   }, [loadAccounts]);
 
-  const filtered = data.operators.filter((op) => {
-    if (filter === 'online' && op.isOnline === false) return false;
+  const staff = data.operators.filter((o) => o.role === 'operator');
+  const tablets = staff.filter((o) => o.tabletId);
+  const noLogin = staff.filter((o) => !o.tabletId);
+  // Same order as the cards above and the downloaded list
+  const place = new Map(data.operators.map((o, i) => [o.uid, i]));
+  const sortedAccounts = [...accounts].sort((a, b) => (place.get(a.uid) ?? 9999) - (place.get(b.uid) ?? 9999));
+  const online = tablets.filter((o) => o.isOnline);
+  const low = tablets.filter((o) => o.batteryPercent !== undefined && o.batteryPercent <= 20);
+  const today = localDateIso();
+  const todayActions = data.waterActions.filter((a) => localDateIso(new Date(a.createdAt)) === today);
+  const todayPhotos = todayActions.filter((a) => a.hasPhoto).length;
+
+  const filtered = staff.filter((op) => {
+    if (filter === 'nologin' && op.tabletId) return false;
+    if (filter === 'online' && !op.isOnline) return false;
     if (filter === 'low' && (op.batteryPercent ?? 100) > 20) return false;
     const q = globalSearch.trim().toLowerCase();
     if (!q) return true;
     return (
       op.displayName.toLowerCase().includes(q) ||
       op.tabletId.toLowerCase().includes(q) ||
+      (op.phone ?? '').replace(/\D/g, '').includes(q.replace(/\D/g, '') || '-') ||
       op.assignedMassif.toLowerCase().includes(q)
     );
   });
 
-  const avgBattery =
-    data.operators.length > 0
-      ? Math.round(
-          data.operators.reduce((s, o) => s + (o.batteryPercent ?? 0), 0) /
-            Math.max(1, data.operators.filter((o) => o.batteryPercent !== undefined).length)
-        )
-      : 0;
+  const charges = tablets.flatMap((o) => (o.batteryPercent === undefined ? [] : [o.batteryPercent]));
+  const avgBattery = charges.length > 0 ? Math.round(charges.reduce((x, y) => x + y, 0) / charges.length) : null;
 
   const kpiRows = useMemo(() => {
     const month = localDateIso().slice(0, 7);
     return data.operators
+      .filter((op) => op.role === 'operator')
       .map((op) => {
-        const opFarmers = data.farmers.filter(
-          (f) => f.assignedOperatorUid === op.uid || f.assignedTabletId === op.tabletId
-        );
+        const opFarmers = data.farmers.filter((f) => worksOn(f, op));
         const opActions = data.waterActions.filter(
           (a) =>
-            (a.operatorUid === op.uid || a.tabletId === op.tabletId) &&
+            (a.operatorUid === op.uid || (!a.operatorUid && op.tabletId && a.tabletId === op.tabletId)) &&
             localDateIso(new Date(a.createdAt)).startsWith(month)
         );
         const withPhoto = opActions.filter((a) => a.hasPhoto).length;
-        const fraudCount = opActions.filter((a) => a.antiFraudFlag !== 'verified').length;
+        const fraudCount = opActions.filter((a) => a.antiFraudFlag !== 'verified' && a.antiFraudFlag !== 'no_place').length;
         const photoPct = opActions.length > 0 ? Math.round((withPhoto / opActions.length) * 100) : 0;
         const score = Math.max(
           0,
@@ -111,6 +154,8 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
           score,
         };
       })
+      // Nobody is rated before doing anything
+      .filter((row) => row.actionsCount > 0)
       .sort((a, b) => b.score - a.score);
   }, [data.operators, data.farmers, data.waterActions]);
 
@@ -148,9 +193,41 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
       target.tabletId,
       `${target.displayName}: ${body.trim().slice(0, 80)}`
     );
-    setNotice(`${target.displayName} (#${target.tabletId}) ga xabar yuborildi.`);
+    setNotice(t('Xabar yuborildi: {name}', { name: `${tName(target.displayName)} (#${target.tabletId})` }));
     setMsgTarget(null);
     setMsgBody('');
+  };
+
+  const run = async (job: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await job();
+    } catch (err) {
+      setNotice(tData(err instanceof Error ? err.message : 'Xatolik yuz berdi.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveFile = (kind: 'excel' | 'word') => run(async () => downloadCredentials(kind, await fetchCredentials()));
+  const togglePasswords = () =>
+    run(async () => setShownPasswords(shownPasswords ? null : new Map((await fetchCredentials()).map((c) => [c.id, c.password]))));
+  const createForAll = () => {
+    if (!window.confirm(t('{n} ta xodimga login va parol yaratiladi. Davom etasizmi?', { n: noLogin.length }))) return;
+    void run(async () => {
+      const n = await createMissingAccounts();
+      await loadAccounts();
+      setShownPasswords(null);
+      setNotice(t('{n} ta login yaratildi. Endi ularni Excel yoki Word faylda yuklab oling.', { n }));
+    });
+  };
+
+  const openAccountForm = (member: UserProfile | null) => {
+    setAccError(null);
+    setAccStaff(member);
+    setAccName(member?.displayName ?? '');
+    setAccMassif(member?.assignedMassif || PAXTACHI_MASSIFS[0]);
+    setAccRole('operator');
+    setAddingAccount(true);
   };
 
   const handleCreateAccount = async (e: FormEvent) => {
@@ -165,12 +242,13 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
         tabletId: accTabletId.trim(),
         assignedMassif: accMassif,
         role: accRole,
+        staffUid: accStaff?.uid,
       });
       if (res.error) {
-        setAccError(res.error);
+        setAccError(tData(res.error));
         return;
       }
-      setNotice(`Yangi xodim "${accName.trim()}" (${accLogin.trim()}) yaratildi.`);
+      setNotice(t('Yangi hisob yaratildi: {name}', { name: `${tName(accName.trim())} (${accLogin.trim()})` }));
       setAddingAccount(false);
       setAccName('');
       setAccLogin('');
@@ -190,8 +268,8 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
     }
     setNotice(
       acc.disabled
-        ? `${acc.displayName} hisobi qayta yoqildi.`
-        : `${acc.displayName} hisobi vaqtincha bloklandi.`
+        ? t('Hisob qayta yoqildi: {name}', { name: tName(acc.displayName) })
+        : t('Hisob vaqtincha bloklandi: {name}', { name: tName(acc.displayName) })
     );
     await loadAccounts();
   };
@@ -201,10 +279,11 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
     if (!resetTarget || newPassword.length < 6) return;
     const res = await updateManagedAccount(resetTarget.id, { password: newPassword });
     if (res.error) {
-      setAccError(res.error);
+      setAccError(tData(res.error));
       return;
     }
-    setNotice(`${resetTarget.displayName} paroli yangilandi.`);
+    setShownPasswords(null);
+    setNotice(t('Parol yangilandi: {name}', { name: tName(resetTarget.displayName) }));
     setResetTarget(null);
     setNewPassword('');
     setAccError(null);
@@ -212,259 +291,288 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
 
   const resetDevice = async (acc: ManagedAccount) => {
     const res = await updateManagedAccount(acc.id, { resetDevice: true });
-    setNotice(res.error || `${acc.displayName}: keyingi kirgan planshet hisobga bog‘lanadi.`);
+    setNotice(res.error || t('{name}: keyingi kirgan planshet hisobga bog‘lanadi.', { name: tName(acc.displayName) }));
     await loadAccounts();
   };
 
   const handleDeleteAccount = async (acc: ManagedAccount) => {
     const res = await deleteManagedAccount(acc.id);
     if (!res.ok) {
-      setNotice(res.error || 'O‘chirib bo‘lmadi.');
+      setNotice(res.error ? tData(res.error) : t('O‘chirib bo‘lmadi.'));
       return;
     }
-    setNotice(`${acc.displayName} hisobi o‘chirildi.`);
+    setNotice(t('Hisob o‘chirildi: {name}', { name: tName(acc.displayName) }));
     await loadAccounts();
   };
 
+  const formError = accError && (
+    <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-sm text-rose-400">{accError}</div>
+  );
+
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Jami planshetlar</div>
-          <div className="text-2xl font-bold font-mono tabular-nums mt-1">{data.operators.length}</div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Onlayn</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-emerald-400 mt-1">
-            {data.operators.filter((o) => o.isOnline !== false).length}
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">O‘rtacha batareya</div>
-          <div className="text-2xl font-bold font-mono tabular-nums mt-1">{data.operators.some((o) => o.batteryPercent !== undefined) ? `${avgBattery}%` : '—'}</div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Foto-isbotlar</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-sky-400 mt-1">
-            {data.photoProofs.length}
-          </div>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          {[
-            { id: 'all', label: 'Barchasi' },
-            { id: 'online', label: 'Onlayn' },
-            { id: 'low', label: 'Batareyasi past' },
-          ].map((btn) => (
-            <button
-              key={btn.id}
-              type="button"
-              onClick={() => setFilter(btn.id as 'all' | 'online' | 'low')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${
-                filter === btn.id
-                  ? 'bg-sky-500 text-slate-950 border-sky-500'
-                  : 'bg-[#111827] text-slate-300 border-[#1E293B]'
-              }`}
-            >
-              {btn.label}
-            </button>
-          ))}
-        </div>
-
+    <div className="max-w-[1840px] mx-auto space-y-5">
+      <SectionHead
+        title={t('Xodimlar')}
+        note={t('Biriktirilgan fermerlar, planshetlar holati va kunlik ish')}
+      >
         {isAdmin && isLocalSession && (
-          <button
-            type="button"
-            onClick={() => {
-              setAccError(null);
-              setAddingAccount(true);
-            }}
-            className="h-9 px-3.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            Yangi xodim logini
-          </button>
+          <>
+            {accounts.length > 0 && (
+              <>
+                <span className="text-xs text-slate-400">{t('Login va parollar')}:</span>
+                <button type="button" disabled={busy} onClick={() => void saveFile('excel')} className={BTN}>
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                  Excel
+                </button>
+                <button type="button" disabled={busy} onClick={() => void saveFile('word')} className={BTN}>
+                  <FileText className="w-3.5 h-3.5 text-sky-400" />
+                  Word
+                </button>
+              </>
+            )}
+            {noLogin.length > 0 && (
+              <button type="button" disabled={busy} onClick={createForAll} className={BTN}>
+                <KeyRound className="w-3.5 h-3.5 text-sky-400" />
+                {t('Hammaga login yaratish')} ({noLogin.length})
+              </button>
+            )}
+            <button type="button" onClick={() => openAccountForm(null)} className={BTN_PRIMARY}>
+              <Plus className="w-4 h-4" />
+              {t('Yangi xodim logini')}
+            </button>
+          </>
         )}
+      </SectionHead>
+
+      {notice && <Notice text={notice} onClose={() => setNotice(null)} />}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          title={t('Jami xodimlar')}
+          value={String(staff.length)}
+          note={t('Biriktirilgan fermerlar: {n}', { n: data.farmers.filter((f) => staff.some((o) => worksOn(f, o))).length })}
+          icon={Users}
+          tone="sky"
+        />
+        <StatCard
+          title={t('Planshetlar aloqada')}
+          value={`${online.length} / ${tablets.length}`}
+          unit={t('onlayn')}
+          note={t('Hozir aloqada bo‘lgan planshetlar')}
+          icon={Wifi}
+          tone="emerald"
+        >
+          <Meter pct={tablets.length > 0 ? (online.length / tablets.length) * 100 : 0} tone="emerald" />
+        </StatCard>
+        <StatCard
+          title={t('O‘rtacha batareya')}
+          value={avgBattery === null ? '—' : `${avgBattery}%`}
+          note={
+            low.length > 0
+              ? t('Quvvati kam: {list}', { list: low.map((o) => `#${o.tabletId}`).join(', ') })
+              : t('Quvvati kam planshet yo‘q')
+          }
+          icon={BatteryFull}
+          tone={low.length > 0 ? 'amber' : 'emerald'}
+        >
+          <Meter pct={avgBattery ?? 0} tone={low.length > 0 ? 'amber' : 'emerald'} />
+        </StatCard>
+        <StatCard
+          title={t('Bugungi foto-isbotlar')}
+          value={String(todayPhotos)}
+          note={t('Bugungi {n} ta amaldan', { n: todayActions.length })}
+          icon={Camera}
+          tone="sky"
+        >
+          <Meter pct={todayActions.length > 0 ? (todayPhotos / todayActions.length) * 100 : 0} tone="sky" />
+        </StatCard>
       </div>
 
-      {notice && (
-        <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-sm text-emerald-300 flex justify-between items-center">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)}>
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      <Segments
+        value={filter}
+        onChange={setFilter}
+        items={[
+          { id: 'all', label: t('Barchasi'), count: staff.length },
+          { id: 'online', label: t('Onlayn'), count: online.length },
+          { id: 'low', label: t('Batareyasi past'), count: low.length },
+          { id: 'nologin', label: t('Login ochilmagan'), count: noLogin.length },
+        ]}
+      />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 min-[1700px]:grid-cols-4 gap-4">
         {filtered.map((op) => {
           const bat = op.batteryPercent;
           const isLow = bat !== undefined && bat <= 20;
-          const opFarmers = data.farmers.filter(
-            (f) => f.assignedOperatorUid === op.uid || f.assignedTabletId === op.tabletId
-          );
+          const opFarmers = data.farmers.filter((f) => worksOn(f, op));
           const opAreaHa = opFarmers.reduce((sum, f) => sum + (f.areaHa || 0), 0);
+          const actionsToday = todayActions.filter((a) => a.operatorUid === op.uid).length;
           return (
             <div
               key={op.id}
-              className={`bg-[#111827] border rounded-xl p-4 space-y-3 ${
-                isLow ? 'border-amber-500/50' : 'border-[#1E293B]'
-              }`}
+              className={`${CARD} p-4 space-y-3 ${isLow ? '!border-amber-500/60 bg-amber-500/5' : ''}`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-base font-semibold text-slate-100">{op.displayName}</div>
-                  <div className="text-xs font-mono text-sky-400">#{op.tabletId}</div>
-                </div>
-                <span
-                  className={`text-xs font-semibold ${
-                    isLow ? 'text-amber-400' : op.isOnline !== false ? 'text-emerald-400' : 'text-slate-500'
-                  }`}
-                >
-                  {op.isOnline !== false ? 'ONLAYN' : 'OFLAYN'} · 🔋 {bat === undefined ? '—' : `${bat}%`}
-                </span>
-              </div>
-
-              <div className="text-xs text-slate-400 space-y-1.5">
-                <div>Hudud: <span className="text-slate-200">{op.assignedMassif}</span></div>
-                <div className="flex items-center justify-between">
-                  <span>
-                    Fermerlar:{' '}
-                    <span className="font-mono tabular-nums text-slate-100">
-                      {opFarmers.length || op.assignedFarmersCount || 0} ta
-                    </span>
-                  </span>
-                  <span className="font-mono tabular-nums text-sky-400">
-                    {opAreaHa.toFixed(1)} ga
-                  </span>
-                </div>
-                <div>
-                  Oxirgi aloqa:{' '}
-                  <span className="text-slate-200">
-                    {op.lastSyncAt ? formatUzTimestamp(new Date(op.lastSyncAt)) : '—'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-                    {op.lastLat !== undefined && op.lastLng !== undefined ? (
-                      <a
-                        href={`https://www.google.com/maps?q=${op.lastLat},${op.lastLng}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-sky-400 hover:text-sky-300"
-                      >
-                        Xaritada ko‘rish (±{op.gpsAccuracy ?? '?'}m)
+                <div className="flex items-center gap-3 min-w-0">
+                  <Avatar name={op.displayName} />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-100 truncate">{tName(op.displayName)}</div>
+                    {op.phone ? (
+                      <a href={`tel:+998${op.phone.replace(/\D/g, '')}`} className="text-xs text-sky-400 tabular-nums inline-flex items-center gap-1 hover:underline">
+                        <Phone className="w-3 h-3" />
+                        {op.phone}
                       </a>
                     ) : (
-                      'GPS yo‘q'
+                      <div className="text-xs text-slate-400">{op.tabletId ? `#${op.tabletId}` : t('Telefon kiritilmagan')}</div>
                     )}
-                    {op.networkType ? ` · ${op.networkType}` : ''}
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-200">
-                    {op.todayActionsCount ?? 0} amal
-                  </span>
+                  </div>
                 </div>
+                <Badge tone={isLow ? 'amber' : op.isOnline ? 'emerald' : 'slate'}>
+                  {!op.tabletId ? t('Login ochilmagan') : isLow ? t('Batareya {n}%', { n: bat }) : op.isOnline ? t('Onlayn') : t('Oflayn')}
+                </Badge>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setFarmersTarget(op)}
-                  className="h-9 rounded-lg bg-[#0B1120] border border-[#1E293B] hover:border-sky-500/40 text-xs text-slate-200 inline-flex items-center justify-center gap-1"
-                >
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs text-slate-400">
+                {op.tabletId && (
+                  <div>
+                    <dt>{t('Hudud')}</dt>
+                    <dd className="text-sm font-medium text-slate-100">{tData(op.assignedMassif)}</dd>
+                  </div>
+                )}
+                <div>
+                  <dt>{t('Fermerlar')}</dt>
+                  <dd className="text-sm font-medium tabular-nums text-slate-100">
+                    {opFarmers.length}{opAreaHa > 0 && ` · ${opAreaHa.toFixed(1)} ${t('ga')}`}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t('Bugungi harakatlar')}</dt>
+                  <dd className="text-sm font-medium tabular-nums text-slate-100">{actionsToday}</dd>
+                </div>
+                {op.tabletId && (
+                  <div>
+                    <dt>{t('Oxirgi aloqa')}</dt>
+                    <dd className="text-sm font-medium tabular-nums text-slate-100">
+                      {op.lastSyncAt ? formatUzTimestamp(new Date(op.lastSyncAt)) : '—'}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+
+              {op.tabletId && <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-3 border-t border-line text-xs text-slate-300">
+                <span className={`inline-flex items-center gap-1 tabular-nums ${isLow ? 'text-amber-400 font-semibold' : ''}`}>
+                  {isLow ? <BatteryWarning className="w-4 h-4" /> : <BatteryFull className="w-4 h-4 text-emerald-400" />}
+                  {bat === undefined ? '—' : `${bat}%`}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-sky-400" />
+                  {op.lastLat !== undefined && op.lastLng !== undefined ? (
+                    <a
+                      href={`https://www.google.com/maps?q=${op.lastLat},${op.lastLng}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-sky-400 hover:underline"
+                    >
+                      {t('Xaritada ko‘rish')} (±{op.gpsAccuracy ?? '?'} m)
+                    </a>
+                  ) : (
+                    t('GPS yo‘q')
+                  )}
+                </span>
+                {op.networkType && <span>{op.networkType}</span>}
+              </div>}
+
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => setFarmersTarget(op)} className={`${BTN} flex-1`}>
                   <Users className="w-3.5 h-3.5 text-sky-400" />
-                  Fermerlar
+                  {t('Fermerlar')}
                 </button>
-                {isDispatcherOrAdmin && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setMsgTarget(op)}
-                      className="h-9 rounded-lg bg-[#0B1120] border border-[#1E293B] hover:border-sky-500/40 text-xs text-slate-200 inline-flex items-center justify-center gap-1"
-                    >
-                      <Send className="w-3.5 h-3.5 text-sky-400" />
-                      Xabar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void sendNotification(
-                          op,
-                          'battery_reminder',
-                          `Iltimos, #${op.tabletId} planshetini quvvatlang${bat === undefined ? '' : ` (joriy quvvat: ${bat}%)`}.`
-                        )
-                      }
-                      className="h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 hover:bg-amber-500/25 text-xs text-amber-300 inline-flex items-center justify-center gap-1"
-                    >
-                      <BatteryWarning className="w-3.5 h-3.5" />
-                      Quvvat
-                    </button>
-                  </>
+                {!op.tabletId && isAdmin && isLocalSession && (
+                  <button type="button" onClick={() => openAccountForm(op)} className={`${BTN} flex-1`}>
+                    <KeyRound className="w-3.5 h-3.5 text-sky-400" />
+                    {t('Login ochish')}
+                  </button>
+                )}
+                {isDispatcherOrAdmin && op.tabletId && (
+                  <button type="button" onClick={() => setMsgTarget(op)} className={`${BTN} flex-1`}>
+                    <Send className="w-3.5 h-3.5 text-sky-400" />
+                    {t('Xabar yuborish')}
+                  </button>
+                )}
+                {isDispatcherOrAdmin && op.tabletId && (
+                  <button
+                    type="button"
+                    title={t('Quvvatlashni eslatish')}
+                    aria-label={t('Quvvatlashni eslatish')}
+                    onClick={() =>
+                      void sendNotification(
+                        op,
+                        'battery_reminder',
+                        `Iltimos, #${op.tabletId} planshetini quvvatlang${bat === undefined ? '' : ` (joriy quvvat: ${bat}%)`}.`
+                      )
+                    }
+                    className={
+                      isLow
+                        ? 'h-9 px-3 flex-1 rounded-lg bg-amber-500/15 border border-amber-500/50 text-amber-400 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap'
+                        : BTN
+                    }
+                  >
+                    <BatteryWarning className="w-3.5 h-3.5 text-amber-400" />
+                    {isLow && t('Quvvatlashni eslatish')}
+                  </button>
                 )}
               </div>
             </div>
           );
         })}
+        {filtered.length === 0 && (
+          <div className={`${CARD} col-span-full py-12 text-center text-sm text-slate-400`}>
+            {t('Xodim topilmadi.')}
+          </div>
+        )}
       </div>
 
-      {/* Operator KPI Ranking Table */}
       {kpiRows.length > 0 && (
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#1E293B] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+        <div className={`${CARD} overflow-hidden`}>
+          <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2">
               <Award className="w-4 h-4 text-amber-400" />
-              <h3 className="text-sm font-semibold text-slate-100">Xodimlar KPI va intizom reytingi</h3>
-            </div>
-            <span className="text-xs text-slate-500">Joriy oy · foto-isbot va GPS tekshiruvi asosida</span>
+              {t('Xodimlar reytingi')}
+            </h3>
+            <span className="text-xs text-slate-400">{t('Shu oy: amallar soni, rasm va GPS tekshiruvi bo‘yicha')}</span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
-                  <th className="py-2.5 px-4 font-medium">Xodim</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Fermerlar</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Amallar</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Foto-isbot</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Ogohlantirish</th>
-                  <th className="py-2.5 px-4 font-medium text-right">KPI ball</th>
+                <tr className="text-xs text-slate-400 border-b border-line text-left">
+                  <th className={TH}>{t('Xodim')}</th>
+                  <th className={`${TH} text-right`}>{t('Fermerlar')}</th>
+                  <th className={`${TH} text-right`}>{t('Amallar')}</th>
+                  <th className={`${TH} text-right`}>{t('Rasm bilan')}</th>
+                  <th className={`${TH} text-right`}>{t('Ogohlantirishlar')}</th>
+                  <th className={`${TH} w-44`}>{t('Ball')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1E293B]">
+              <tbody className="divide-y divide-line tabular-nums">
                 {kpiRows.map((row, idx) => (
-                  <tr key={row.op.id} className="hover:bg-[#172033]/40">
+                  <tr key={row.op.id} className="hover:bg-elevated/50">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span className="inline-block w-6 text-xs text-slate-400">{idx + 1}</span>
+                      <span className="font-medium text-slate-100">{tName(row.op.displayName)}</span>
+                      <span className="ml-2 text-xs text-slate-400">#{row.op.tabletId}</span>
+                    </td>
+                    <td className="py-3 px-4 text-right">{row.farmersCount}</td>
+                    <td className="py-3 px-4 text-right">{row.actionsCount}</td>
+                    <td className="py-3 px-4 text-right">{row.actionsCount > 0 ? `${row.photoPct}%` : '—'}</td>
+                    <td className={`py-3 px-4 text-right ${row.fraudCount > 0 ? 'text-amber-400 font-semibold' : ''}`}>
+                      {row.fraudCount}
+                    </td>
                     <td className="py-3 px-4">
-                      <span className="font-mono text-xs text-slate-500 mr-2">{idx + 1}.</span>
-                      <span className="font-medium text-slate-100">{row.op.displayName}</span>
-                      <span className="ml-2 text-xs font-mono text-slate-500">#{row.op.tabletId}</span>
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-300">
-                      {row.farmersCount}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-200">
-                      {row.actionsCount}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-emerald-400">
-                      {row.photoPct}%
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
-                      <span className={row.fraudCount > 0 ? 'text-amber-400' : 'text-slate-500'}>
-                        {row.fraudCount}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold">
-                      <span
-                        className={
-                          row.score >= 85
-                            ? 'text-emerald-400'
-                            : row.score >= 65
-                              ? 'text-sky-400'
-                              : 'text-amber-400'
-                        }
-                      >
-                        {row.score}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1">
+                          <Meter pct={row.score} tone={row.score >= 85 ? 'emerald' : row.score >= 65 ? 'sky' : 'amber'} />
+                        </div>
+                        <strong className="w-8 text-right text-slate-100">{row.score}</strong>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -474,60 +582,58 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
         </div>
       )}
 
-      {/* Managed Server Login Accounts */}
       {isAdmin && isLocalSession && (
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#1E293B] flex flex-wrap items-center justify-between gap-2">
+        <div className={`${CARD} overflow-hidden`}>
+          <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-slate-100">Xodimlar login/parol hisoblari</h3>
-              <p className="text-xs text-slate-400">
-                Yaratilgan har bir xodim o‘z login/paroli bilan kirib, umumiy baza orqali real vaqtda ishlaydi.
-              </p>
+            <h3 className="text-sm font-semibold text-slate-100">
+              {t('Xodimlarning login va parollari')} <span className="text-slate-400">({accounts.length})</span>
+            </h3>
+            <p className="text-xs text-slate-400">{t('Har bir xodim o‘z logini bilan kiradi')}</p>
             </div>
-            <span className="text-xs font-mono text-slate-400">{accounts.length} ta hisob</span>
+            {accounts.length > 0 && (
+              <button type="button" disabled={busy} onClick={() => void togglePasswords()} className={BTN}>
+                {shownPasswords ? <EyeOff className="w-3.5 h-3.5 text-sky-400" /> : <Eye className="w-3.5 h-3.5 text-sky-400" />}
+                {shownPasswords ? t('Parollarni yashirish') : t('Parollarni ko‘rsatish')}
+              </button>
+            )}
           </div>
           {accounts.length === 0 ? (
-            <div className="p-6 text-center text-sm text-slate-500">
-              Qo‘shimcha xodim hisoblari hali yaratilmagan. Yuqoridagi “Yangi xodim logini” tugmasini bosing.
-            </div>
+            <div className="p-6 text-center text-sm text-slate-400">{t('Qo‘shimcha hisob hali yaratilmagan.')}</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
-                    <th className="py-2.5 px-4 font-medium">Xodim</th>
-                    <th className="py-2.5 px-4 font-medium">Login</th>
-                    <th className="py-2.5 px-4 font-medium">Planshet / Hudud</th>
-                    <th className="py-2.5 px-4 font-medium">Rol</th>
-                    <th className="py-2.5 px-4 font-medium">Holat</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Amal</th>
+                  <tr className="text-xs text-slate-400 border-b border-line text-left">
+                    <th className={TH}>{t('Xodim')}</th>
+                    <th className={TH}>{t('Login')}</th>
+                    <th className={TH}>{t('Parol')}</th>
+                    <th className={TH}>{t('Planshet va hudud')}</th>
+                    <th className={TH}>{t('Vazifasi')}</th>
+                    <th className={TH}>{t('Holati')}</th>
+                    <th className={TH} />
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1E293B]">
-                  {accounts.map((acc) => (
-                    <tr key={acc.id} className="hover:bg-[#172033]/40">
-                      <td className="py-3 px-4 font-medium text-slate-100">{acc.displayName}</td>
-                      <td className="py-3 px-4 font-mono text-sky-400">{acc.login}</td>
-                      <td className="py-3 px-4 text-xs text-slate-300">
-                        #{acc.tabletId} · {acc.assignedMassif}
+                <tbody className="divide-y divide-line">
+                  {sortedAccounts.map((acc) => (
+                    <tr key={acc.id} className="hover:bg-elevated/50">
+                      <td className="py-3 px-4 font-medium text-slate-100">{tName(acc.displayName)}</td>
+                      <td className="py-3 px-4 text-sky-400">{acc.login}</td>
+                      <td className="py-3 px-4 tabular-nums text-slate-100">
+                        {shownPasswords ? (shownPasswords.get(acc.id) ?? t('yangilash kerak')) : '••••••••'}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-300">
-                        {acc.role === 'admin' ? 'Admin' : acc.role === 'dispatcher' ? 'Dispetcher' : 'Suvchi'}
+                        #{acc.tabletId} · {tData(acc.assignedMassif)}
                       </td>
-                      <td className="py-3 px-4 text-xs font-semibold">
-                        <span className={acc.disabled ? 'text-rose-400' : 'text-emerald-400'}>
-                          {acc.disabled ? 'Bloklangan' : 'Faol'}
-                        </span>
+                      <td className="py-3 px-4 text-xs text-slate-300">{t(ROLE[acc.role])}</td>
+                      <td className="py-3 px-4">
+                        <Badge tone={acc.disabled ? 'rose' : 'emerald'}>{acc.disabled ? t('Bloklangan') : t('Faol')}</Badge>
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="flex justify-end gap-2">
                           {acc.deviceBound && (
-                            <button
-                              type="button"
-                              onClick={() => void resetDevice(acc)}
-                              className="h-8 px-2.5 rounded-lg bg-[#0B1120] border border-[#1E293B] text-xs text-slate-200 hover:border-sky-500/40"
-                            >
-                              Qurilmani uzish
+                            <button type="button" onClick={() => void resetDevice(acc)} className={BTN}>
+                              {t('Qurilmani uzish')}
                             </button>
                           )}
                           <button
@@ -537,30 +643,26 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
                               setNewPassword('');
                               setAccError(null);
                             }}
-                            className="h-8 px-2.5 rounded-lg bg-[#0B1120] border border-[#1E293B] text-xs text-slate-200 hover:border-sky-500/40 inline-flex items-center gap-1"
+                            className={BTN}
                           >
                             <KeyRound className="w-3.5 h-3.5 text-sky-400" />
-                            Parol
+                            {t('Parol')}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void toggleAccountDisabled(acc)}
-                            className="h-8 px-2.5 rounded-lg bg-[#0B1120] border border-[#1E293B] text-xs text-slate-200 hover:border-amber-500/40 inline-flex items-center gap-1"
-                          >
+                          <button type="button" onClick={() => void toggleAccountDisabled(acc)} className={BTN}>
                             {acc.disabled ? (
                               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
                             ) : (
                               <ShieldBan className="w-3.5 h-3.5 text-amber-400" />
                             )}
-                            {acc.disabled ? 'Yoqish' : 'Blok'}
+                            {acc.disabled ? t('Yoqish') : t('Bloklash')}
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleDeleteAccount(acc)}
-                            className="h-8 w-8 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-400 hover:text-rose-400 inline-flex items-center justify-center"
-                            aria-label="O‘chirish"
+                            className={BTN}
+                            aria-label={t('O‘chirish')}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
                           </button>
                         </div>
                       </td>
@@ -574,192 +676,150 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
       )}
 
       {farmersTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden flex flex-col max-h-[80vh]">
-            <div className="px-5 py-3.5 border-b border-[#1E293B] flex items-center justify-between">
-              <div>
-                <h3 className="font-semibold text-sm text-slate-100">
-                  {farmersTarget.displayName} (#{farmersTarget.tabletId})
-                </h3>
-                <div className="text-xs text-slate-400">Biriktirilgan fermerlar va maydonlar</div>
-              </div>
-              <button type="button" onClick={() => setFarmersTarget(null)}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-[#1E293B] px-5">
-              {data.farmers
-                .filter(
-                  (f) =>
-                    f.assignedOperatorUid === farmersTarget.uid ||
-                    f.assignedTabletId === farmersTarget.tabletId
-                )
-                .map((f) => (
-                  <div key={f.id} className="py-3 flex items-center justify-between gap-3 text-sm">
-                    <div className="min-w-0">
-                      <div className="font-medium text-slate-100 truncate">{f.name}</div>
-                      <div className="text-xs text-slate-400 truncate">
-                        {f.farmName} · {f.contourNumber} · {f.cropType}
-                      </div>
-                    </div>
-                    <div className="text-right font-mono tabular-nums shrink-0 text-xs">
-                      <div className="text-sky-400 font-semibold">{f.areaHa} ga</div>
-                      <div className="text-slate-500">{formatM3(f.usedM3)} m³</div>
+        <Modal
+          title={`${tName(farmersTarget.displayName)}${tabletTag(farmersTarget.tabletId)}`}
+          note={`${t('Biriktirilgan fermerlar: {n}', { n: data.farmers.filter((f) => worksOn(f, farmersTarget)).length })}${farmersTarget.phone ? ` · ${farmersTarget.phone}` : ''}`}
+          onClose={() => setFarmersTarget(null)}
+        >
+          <div className="divide-y divide-line">
+            {data.farmers
+              .filter((f) => worksOn(f, farmersTarget))
+              .map((f) => (
+                <div key={f.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-100 truncate">{tName(f.name)}</div>
+                    <div className="text-xs text-slate-400 truncate">
+                      {farmNameOf(f)}{f.contourNumber} · {tData(f.cropType)}
+                      {f.secondOperatorName && ` · ${t('{name} bilan birga', { name: tName(f.assignedOperatorUid === farmersTarget.uid ? f.secondOperatorName : f.assignedOperatorName) })}`}
                     </div>
                   </div>
-                ))}
-            </div>
+                  <div className="text-right tabular-nums shrink-0 text-xs">
+                    <div className="text-slate-100 font-semibold">
+                      {haText(f.areaHa)}
+                    </div>
+                    <div className="text-slate-400">
+                      {formatM3(f.usedM3)} {t('m³')}
+                    </div>
+                  </div>
+                </div>
+              ))}
           </div>
-        </div>
+        </Modal>
       )}
 
       {msgTarget && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-sm text-slate-100">
-                {msgTarget.displayName} (#{msgTarget.tabletId})
-              </h3>
-              <button type="button" onClick={() => setMsgTarget(null)}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
-            </div>
-            <textarea
-              rows={3}
-              value={msgBody}
-              onChange={(e) => setMsgBody(e.target.value)}
-              placeholder="Topshiriq yoki xabar matni..."
-              className="w-full p-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100 focus:outline-none focus:border-sky-500"
-            />
-            <button
-              type="button"
-              onClick={() => void sendNotification(msgTarget, 'message', msgBody)}
-              className="w-full h-10 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm"
-            >
-              Yuborish
-            </button>
-          </div>
-        </div>
+        <Modal
+          title={t('Xabar yuborish')}
+          note={`${tName(msgTarget.displayName)} (#${msgTarget.tabletId})`}
+          onClose={() => setMsgTarget(null)}
+        >
+          <textarea
+            rows={4}
+            autoFocus
+            aria-label={t('Matn')}
+            value={msgBody}
+            onChange={(e) => setMsgBody(e.target.value)}
+            className="w-full p-3 rounded-lg bg-canvas border border-line text-sm text-slate-100 focus:outline-none focus:border-sky-500"
+          />
+          <button
+            type="button"
+            disabled={!msgBody.trim()}
+            onClick={() => void sendNotification(msgTarget, 'message', msgBody)}
+            className={`${BTN_PRIMARY} w-full`}
+          >
+            <Send className="w-3.5 h-3.5" />
+            {t('Yuborish')}
+          </button>
+        </Modal>
       )}
 
       {addingAccount && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreateAccount}
-            className="w-full max-w-md bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-100">Yangi xodim login/paroli</h3>
-              <button type="button" onClick={() => setAddingAccount(false)}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
+        <Modal title={t('Yangi xodim logini')} onClose={() => setAddingAccount(false)}>
+          <form onSubmit={handleCreateAccount} className="space-y-3 text-xs text-slate-400">
+            {formError}
+            <label className="block space-y-1">
+              <span>{t('Ism va familiya')}</span>
+              <input required value={accName} onChange={(e) => setAccName(e.target.value)} className={FIELD} />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span>{t('Login')}</span>
+                <input
+                  required
+                  minLength={3}
+                  value={accLogin}
+                  onChange={(e) => setAccLogin(e.target.value)}
+                  placeholder="bekzod#2"
+                  className={FIELD}
+                />
+              </label>
+              <label className="block space-y-1">
+                <span>{t('Parol (kamida 6 belgi)')}</span>
+                <input
+                  required
+                  minLength={6}
+                  type="password"
+                  autoComplete="new-password"
+                  value={accPassword}
+                  onChange={(e) => setAccPassword(e.target.value)}
+                  className={FIELD}
+                />
+              </label>
+              <label className="block space-y-1">
+                <span>{t('Planshet raqami')}</span>
+                <input
+                  required
+                  value={accTabletId}
+                  onChange={(e) => setAccTabletId(e.target.value)}
+                  placeholder="Planshet-02"
+                  className={FIELD}
+                />
+              </label>
+              <label className="block space-y-1">
+                <span>{t('Vazifasi')}</span>
+                <select value={accRole} disabled={Boolean(accStaff)} onChange={(e) => setAccRole(e.target.value as UserRole)} className={FIELD}>
+                  <option value="operator">{t('Dala xodimi')}</option>
+                  <option value="dispatcher">{t('Dispetcher')}</option>
+                </select>
+              </label>
             </div>
-            {accError && (
-              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
-                {accError}
-              </div>
-            )}
-            <input
-              required
-              value={accName}
-              onChange={(e) => setAccName(e.target.value)}
-              placeholder="F.I.Sh. (masalan: Bekzod Aliyev)"
-              className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-            />
-            <div className="grid grid-cols-2 gap-2.5">
-              <input
-                required
-                minLength={3}
-                value={accLogin}
-                onChange={(e) => setAccLogin(e.target.value)}
-                placeholder="Login (bekzod#2)"
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-              />
-              <input
-                required
-                minLength={6}
-                type="password"
-                value={accPassword}
-                onChange={(e) => setAccPassword(e.target.value)}
-                placeholder="Parol (kamida 6)"
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <input
-                required
-                value={accTabletId}
-                onChange={(e) => setAccTabletId(e.target.value)}
-                placeholder="Planshet ID (Planshet-02)"
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-              />
-              <select
-                value={accRole}
-                onChange={(e) => setAccRole(e.target.value as UserRole)}
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-              >
-                <option value="operator">Dala xodimi (suvchi)</option>
-                <option value="dispatcher">Dispetcher</option>
+            <label className="block space-y-1">
+              <span>{t('Hudud')}</span>
+              <select value={accMassif} onChange={(e) => setAccMassif(e.target.value)} className={FIELD}>
+                {[...new Set([accMassif, ...PAXTACHI_MASSIFS])].map((m) => (
+                  <option key={m} value={m}>
+                    {tData(m)}
+                  </option>
+                ))}
               </select>
-            </div>
-            <select
-              value={accMassif}
-              onChange={(e) => setAccMassif(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-            >
-              {PAXTACHI_MASSIFS.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              disabled={accSaving}
-              className="w-full h-10 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm"
-            >
-              {accSaving ? 'Saqlanmoqda...' : 'Hisob yaratish'}
+            </label>
+            <button type="submit" disabled={accSaving} className={`${BTN_PRIMARY} w-full`}>
+              {accSaving ? t('Saqlanmoqda...') : t('Hisob yaratish')}
             </button>
           </form>
-        </div>
+        </Modal>
       )}
 
       {resetTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleResetPassword}
-            className="w-full max-w-sm bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-100">
-                Yangi parol: {resetTarget.displayName}
-              </h3>
-              <button type="button" onClick={() => setResetTarget(null)}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
-            </div>
-            {accError && (
-              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
-                {accError}
-              </div>
-            )}
+        <Modal title={t('Yangi parol')} note={tName(resetTarget.displayName)} onClose={() => setResetTarget(null)}>
+          <form onSubmit={handleResetPassword} className="space-y-3">
+            {formError}
             <input
               required
               minLength={6}
               type="password"
+              autoComplete="new-password"
+              aria-label={t('Parol (kamida 6 belgi)')}
+              placeholder={t('Parol (kamida 6 belgi)')}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Yangi parol (kamida 6 belgi)"
-              className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
+              className={FIELD}
             />
-            <button
-              type="submit"
-              className="w-full h-10 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm"
-            >
-              Parolni yangilash
+            <button type="submit" className={`${BTN_PRIMARY} w-full`}>
+              {t('Parolni yangilash')}
             </button>
           </form>
-        </div>
+        </Modal>
       )}
     </div>
   );

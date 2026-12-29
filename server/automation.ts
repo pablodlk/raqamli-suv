@@ -1,4 +1,7 @@
 // Server-side automation: tablet presence, usage history, Telegram alerts and reports.
+import { lossNorm, lostLps, waterBalance } from '../src/lib/balance.ts';
+import type { Farmer, Hydropost } from '../src/types.ts';
+
 type Rec = { id: string; [key: string]: unknown };
 
 export interface AutomationWorkspace {
@@ -26,6 +29,8 @@ export interface HistoryPoint {
   t: number;
   used: number;
   hp: Record<string, number>;
+  /** Unaccounted water by control place, l/s. */
+  miss?: Record<string, number>;
 }
 
 export interface AutomationState {
@@ -93,7 +98,11 @@ export function verifyActionLocation(action: Rec, ws: AutomationWorkspace): Rec 
     distance = Math.min(distance, Math.round(distanceMeters(lat, lng, farmer.gateLat, farmer.gateLng)));
   }
   let flag = str(action.antiFraudFlag);
+  // A field whose place is not entered yet cannot be compared with the photo
+  const placed = num(farmer.lat) !== 0 || typeof farmer.gateLat === 'number';
+  if (!placed) distance = 0;
   const reliable = num(action.gpsAccuracy) <= 150;
+  if (reliable && !placed) flag = 'no_place';
   if (reliable && distance > (num(ws.settings.geofenceMaxMeters) || 500)) flag = 'out_of_range';
 
   // Nobody drives between fields at 150+ km/h: a jump like that means a fake GPS app
@@ -113,6 +122,7 @@ const ACTION_TEXT: Record<string, string> = {
   open: '💧 Suv ochildi',
   pause: '⏸ Suv vaqtincha to‘xtatildi',
   close: '✅ Suv yopildi',
+  measure: '📏 Suv oqimi qayta o‘lchandi',
 };
 
 export function createAutomation<W extends AutomationWorkspace>(deps: Deps<W>) {
@@ -142,7 +152,7 @@ export function createAutomation<W extends AutomationWorkspace>(deps: Deps<W>) {
     [
       `${ACTION_TEXT[str(action.actionType)] ?? 'Suv amali'}: ${str(farmer.farmName)} (${str(farmer.contourNumber)})`,
       `Sabab: ${str(action.reason)}`,
-      `Mavsumiy sarf: ${m3(num(action.volumeM3))} / ${m3(num(farmer.seasonalLimitM3))} m³`,
+      `Mavsumiy sarf: ${m3(num(action.volumeM3))}${num(farmer.seasonalLimitM3) > 0 ? ` / ${m3(num(farmer.seasonalLimitM3))}` : ''} m³`,
       `Mas’ul: ${str(action.operatorName)}`,
       `Vaqt: ${tashkentIso(Date.parse(str(action.createdAt)) || Date.now()).replace('T', ' ').slice(0, 16)}`,
     ].join('\n');
@@ -175,8 +185,8 @@ export function createAutomation<W extends AutomationWorkspace>(deps: Deps<W>) {
       const action = ws.waterActions.find((a) => a.id === record.actionId);
       const farmer = ws.farmers.find((f) => f.id === record.farmerId);
       const chatId = farmerChat(ws, farmer);
-      if (chatId && farmer && action) void deps.sendPhoto(chatId, record.id, actionText(action, farmer));
-      groupAlert(
+      if (chatId && farmer && action && !record.part) void deps.sendPhoto(chatId, record.id, actionText(action, farmer));
+      if (!record.part) groupAlert(
         ws,
         'notifyNewPhoto',
         false,
@@ -215,7 +225,17 @@ export function createAutomation<W extends AutomationWorkspace>(deps: Deps<W>) {
     return {
       t: now,
       used: totalUsed(ws, now),
-      hp: Object.fromEntries(ws.hydroposts.map((h) => [h.id, num(h.flowRateLps)])),
+      // Most canals are dry most of the time; only those with water are written
+      hp: Object.fromEntries(ws.hydroposts.filter((h) => num(h.flowRateLps) > 0).map((h) => [h.id, num(h.flowRateLps)])),
+      miss: Object.fromEntries(
+        waterBalance(
+          ws.hydroposts as unknown as Hydropost[],
+          ws.farmers as unknown as Farmer[],
+          lossNorm(ws.settings)
+        )
+          .filter((b) => lostLps(b) > 0)
+          .map((b) => [b.post.id, lostLps(b)])
+      ),
     };
   }
 
@@ -326,6 +346,13 @@ export function createAutomation<W extends AutomationWorkspace>(deps: Deps<W>) {
       const now = Date.now();
       return [...presence.values()].map((p) => ({ ...p, isOnline: now - p.lastSeen < ONLINE_MS }));
     },
+    /** Readings that belong to a restored copy, or none after the last field was removed. */
+    replaceHistory: (history: HistoryPoint[]) => {
+      state.history = history.slice(-HISTORY_POINTS);
+      state.limitNotified = {};
+      deps.saveState(state);
+    },
+    storedHistory: () => state.history,
     getHistory: () => {
       const ws = deps.getWorkspace();
       return ws ? [...state.history, currentPoint(ws, Date.now())] : state.history;

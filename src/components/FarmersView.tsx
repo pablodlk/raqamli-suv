@@ -1,5 +1,6 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { Edit3, Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { AlertTriangle, Download, Droplets, Edit3, Eye, FileText, Map as MapIcon, Plus, Trash2, Users, Waves, X } from 'lucide-react';
+import { farmNameOf, haText, isIncomplete, limitText, staffOf, tabletTag } from '../lib/fieldText';
 import { deleteDocRecord, patchDocRecord, saveDocRecord } from '../lib/dataOps';
 import {
   CROP_CATEGORIES,
@@ -12,12 +13,65 @@ import {
 } from '../lib/crops';
 import { PAXTACHI_FARMLAND_CONTOURS, type PaxtachiFarmlandContour } from '../lib/paxtachiContours';
 import { isInsidePaxtachi } from '../lib/paxtachiBoundary';
-import { formatM3 } from '../lib/geo';
+import { formatM3, formatUzTimestamp, hasPlace } from '../lib/geo';
+import { t, tData, tName, type TextKey } from '../lib/i18n';
+import { liveSeasonM3, roundState, summarizeIrrigation, type FarmerIrrigation } from '../lib/irrigation';
+import { ACTION_LOOK } from '../lib/photoPoints';
 import type { CropPlot, Farmer } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useAuth } from './AuthProvider';
 import { FarmerEditModal } from './FarmerEditModal';
+import { exportFullReportXlsx } from '../lib/excelExport';
+import { FarmerPassportModal } from './FarmerPassportModal';
 import { FieldContourMap, PaxtachiFieldsMap } from './FieldContourMap';
+import { Avatar, Badge, BTN, BTN_PRIMARY, CARD, FIELD, Meter, Modal, Pager, SectionHead, Segments, SELECT, StatCard, TH, type Tone } from './ui';
+
+const STATUS: Record<Farmer['status'], { label: TextKey; tone: Tone }> = {
+  open: { label: 'Ochiq', tone: 'emerald' },
+  paused: { label: 'To‘xtatilgan', tone: 'amber' },
+  closed: { label: 'Yopilgan', tone: 'slate' },
+  over_limit: { label: 'Limitdan oshgan', tone: 'rose' },
+};
+const PAGE = 10;
+
+/** Water of each irrigation of the season, from the first to the latest, and all together. */
+function RoundsList({ row }: { row: FarmerIrrigation }) {
+  const rounds = Array.from({ length: row.count }, (_, i) => ({ n: i + 1, ...roundState(row, i + 1) }));
+  const day = (ms: number) => formatUzTimestamp(new Date(ms)).slice(0, 5);
+  const listed = rounds.reduce((s, r) => s + (r.irrigation?.volumeM3 ?? 0), 0);
+  // Readings older than the kept actions still belong to the season total
+  const rest = row.seasonM3 - listed;
+  return (
+    <div className="p-3.5 rounded-xl bg-canvas border border-line">
+      <h4 className="text-xs font-semibold text-slate-200">{t('Har bir suvda qancha sarfladi')}</h4>
+      <ul className="mt-1 divide-y divide-line text-sm">
+        {rounds.map(({ n, state, irrigation }) => (
+          <li key={n} className="py-2 flex items-center justify-between gap-3">
+            <span className="min-w-0">
+              <strong className="text-slate-100">{t('{n}-suv', { n })}</strong>{' '}
+              <span className="text-xs tabular-nums text-slate-400">
+                {irrigation ? `${day(irrigation.startMs)} – ${state === 'now' ? t('hozir') : day(irrigation.endMs)}` : ''}
+              </span>
+            </span>
+            <span className="tabular-nums whitespace-nowrap text-slate-100">
+              {irrigation && irrigation.volumeM3 !== null ? `≈${formatM3(irrigation.volumeM3)} ${t('m³')}` : t('yozuvi saqlanmagan')}
+            </span>
+          </li>
+        ))}
+        {rest > 1 && (
+          <li className="py-2 flex justify-between gap-3 text-xs text-slate-400">
+            <span>{t('Suvlarga ajratilmagan')}</span>
+            <span className="tabular-nums">≈{formatM3(rest)} {t('m³')}</span>
+          </li>
+        )}
+        <li className="pt-2.5 flex items-center justify-between gap-3 font-semibold text-slate-50">
+          <span>{t('Jami suv sarfi')}</span>
+          <span className="text-base tabular-nums text-sky-400">≈{formatM3(row.seasonM3)} {t('m³')}</span>
+        </li>
+      </ul>
+    </div>
+  );
+}
 
 interface FarmersViewProps {
   data: WorkspaceData;
@@ -33,12 +87,21 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
   const { profile, isAdmin, isDispatcherOrAdmin, isLocalSession } = useAuth();
   const [massifFilter, setMassifFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [staffFilter, setStaffFilter] = useState('all');
   const [listTab, setListTab] = useState<'farmers' | 'free_contours'>('farmers');
   const [contourQuery, setContourQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>('');
   const [selectedPlotId, setSelectedPlotId] = useState<string>('');
   const [adding, setAdding] = useState(false);
   const [editingFarmer, setEditingFarmer] = useState(false);
+  const [passportOpen, setPassportOpen] = useState(false);
+  const [cropFilter, setCropFilter] = useState('all');
+  const [page, setPage] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [deleting, setDeleting] = useState(false);
 
@@ -53,6 +116,12 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
   const [limitM3, setLimitM3] = useState('25000');
   const [operatorUid, setOperatorUid] = useState('');
   const [saving, setSaving] = useState(false);
+  /** Farmer of the list who gets the chosen contour; '' adds a new one. */
+  const [listedId, setListedId] = useState('');
+  const unplaced = useMemo(
+    () => data.farmers.filter((f) => !hasPlace(f)).sort((a, b) => a.name.localeCompare(b.name)),
+    [data.farmers]
+  );
 
   const operators = useMemo(
     () => data.operators.filter((u) => u.role === 'operator'),
@@ -99,25 +168,61 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
     [data.farmers]
   );
 
+  const isOver = (f: Farmer) =>
+    f.status === 'over_limit' || (f.seasonalLimitM3 > 0 && liveSeasonM3(f, now) > f.seasonalLimitM3);
   const filtered = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
     return data.farmers.filter((f) => {
       if (massifFilter !== 'all' && f.massif !== massifFilter) return false;
-      if (statusFilter !== 'all' && f.status !== statusFilter) return false;
+      if (staffFilter !== 'all' && f.assignedOperatorUid !== staffFilter && f.secondOperatorUid !== staffFilter) return false;
+      if (statusFilter === 'incomplete') {
+        if (!isIncomplete(f)) return false;
+      } else if (statusFilter === 'over_limit' ? !isOver(f) : statusFilter !== 'all' && f.status !== statusFilter) return false;
+      if (cropFilter !== 'all' && !normalizeFarmerPlots(f).some((p) => p.cropType === cropFilter)) return false;
       if (!q) return true;
       return (
         f.name.toLowerCase().includes(q) ||
         f.farmName.toLowerCase().includes(q) ||
         f.contourNumber.toLowerCase().includes(q) ||
-        f.massif.toLowerCase().includes(q)
+        f.massif.toLowerCase().includes(q) ||
+        `${f.assignedOperatorName} ${f.secondOperatorName ?? ''}`.toLowerCase().includes(q)
       );
     });
-  }, [data.farmers, massifFilter, statusFilter, globalSearch]);
+  }, [data.farmers, massifFilter, staffFilter, statusFilter, cropFilter, globalSearch, now]);
+  const crops = useMemo(
+    () => [...new Set(data.farmers.flatMap((f) => normalizeFarmerPlots(f).map((p) => p.cropType)))].sort(),
+    [data.farmers]
+  );
+  const irrigation = useMemo(
+    () => new Map(summarizeIrrigation(data.farmers, data.waterActions, 'season', now).map((r) => [r.farmer.id, r])),
+    [data.farmers, data.waterActions, now]
+  );
+  const sumM3 = (list: Farmer[]) => list.reduce((s, f) => s + liveSeasonM3(f, now), 0);
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
+  const pageNow = Math.min(page, pages - 1);
+  const shown = filtered.slice(pageNow * PAGE, (pageNow + 1) * PAGE);
+  const openFarms = data.farmers.filter((f) => f.status === 'open');
 
   const totalArea = data.farmers.reduce((s, f) => s + (f.areaHa || 0), 0);
-  const overLimitCount = data.farmers.filter(
-    (f) => f.usedM3 > f.seasonalLimitM3 || f.status === 'over_limit'
-  ).length;
+  const overLimit = data.farmers.filter(isOver);
+  const selectedAll = useMemo(
+    () =>
+      selectedId
+        ? data.waterActions
+            .filter((a) => a.farmerId === selectedId)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        : [],
+    [data.waterActions, selectedId]
+  );
+  const latestPhoto = data.photoProofs
+    .filter((p) => p.farmerId === selectedId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  const selectedActions = selectedAll.slice(0, 4);
+  const pickFarmer = (id: string) => {
+    setSelectedId(id);
+    setSelectedPlotId('');
+    setConfirmDeleteId('');
+  };
 
   const openSplitEditor = (farmer: Farmer) => {
     setDraftPlots(
@@ -175,14 +280,14 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
       .filter((p) => p.cropType.length > 0 && p.areaHa > 0);
 
     if (cleaned.length === 0) {
-      setSplitError('Kamida bitta ekin bo‘lagini kiriting.');
+      setSplitError(t('Kamida bitta ekin bo‘lagini kiriting.'));
       return;
     }
 
     const sumHa = cleaned.reduce((s, p) => s + p.areaHa, 0);
     if (sumHa > selected.areaHa + 0.05) {
       setSplitError(
-        `Jami ekin maydoni (${sumHa.toFixed(1)} ga) dala o‘lchamidan (${selected.areaHa} ga) oshib ketdi.`
+        t('Jami ekin maydoni {ha} ga dan oshmasligi kerak.', { ha: selected.areaHa })
       );
       return;
     }
@@ -199,7 +304,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
       setSelectedPlotId(cleaned[0].id);
       setEditingSplits(false);
     } catch (err) {
-      setSplitError(err instanceof Error ? err.message : 'Saqlashda xatolik');
+      setSplitError(tData(err instanceof Error ? err.message : 'Saqlashda xatolik'));
     } finally {
       setSavingSplits(false);
     }
@@ -207,6 +312,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
 
   const handleAssignContour = (c: PaxtachiFarmlandContour) => {
     setAssignedContour(c);
+    setListedId('');
     setContour(c.code);
     setAreaHa(String(c.ha));
     setLimitM3(String(calculateSuggestedLimitM3([{ id: 'tmp', cropType, areaHa: c.ha }], c.ha)));
@@ -240,7 +346,26 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
     const id = `farm_${Date.now()}`;
     const safeArea = Math.max(0.1, Number(areaHa) || 1);
     const chosenOp = operators.find((u) => u.uid === operatorUid) ?? profile;
+    const listed = assignedContour && unplaced.find((f) => f.id === listedId);
     try {
+      if (listed) {
+        await patchDocRecord(isLocalSession, 'farmers', listed.id, {
+          contourNumber: `#${contour.trim().replace(/^#/, '')}`,
+          massif,
+          areaHa: safeArea,
+          cropType,
+          cropPlots: [{ id: makePlotId(), cropType, areaHa: safeArea, color: getCropColor(cropType, 0) }],
+          seasonalLimitM3: Math.max(100, Number(limitM3) || 20000),
+          lat: assignedContour.center.lat,
+          lng: assignedContour.center.lng,
+          polygonPoints: assignedContour.points,
+          updatedAt: now,
+        });
+        closeAddModal();
+        setListTab('farmers');
+        setSelectedId(listed.id);
+        return;
+      }
       const fallbackContour =
         PAXTACHI_FARMLAND_CONTOURS[
           data.farmers.length % PAXTACHI_FARMLAND_CONTOURS.length
@@ -263,7 +388,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
         ],
         assignedOperatorUid: chosenOp.uid,
         assignedOperatorName: chosenOp.displayName,
-        assignedTabletId: chosenOp.tabletId || profile.tabletId,
+        assignedTabletId: chosenOp.tabletId,
         seasonalLimitM3: Math.max(100, Number(limitM3) || 20000),
         usedM3: 0,
         todayUsedM3: 0,
@@ -294,156 +419,142 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
   const draftOver = selected ? draftTotalHa > selected.areaHa + 0.05 : false;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={massifFilter}
-            onChange={(e) => setMassifFilter(e.target.value)}
-            className="h-9 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-xs text-slate-200 focus:outline-none focus:border-sky-500"
-          >
-            <option value="all">Barcha massivlar</option>
-            {massifs.map((m) => (
-              <option key={m} value={m}>{m}</option>
-            ))}
-          </select>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-9 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-xs text-slate-200 focus:outline-none focus:border-sky-500"
-          >
-            <option value="all">Barcha holatlar</option>
-            <option value="open">Ochiq</option>
-            <option value="paused">To‘xtatilgan</option>
-            <option value="closed">Yopilgan</option>
-            <option value="over_limit">Limitdan oshgan</option>
-          </select>
-        </div>
-
+    <div className="max-w-[1840px] mx-auto space-y-5">
+      <SectionHead title={t('Fermer xo‘jaliklari va yer maydonlari')} note={t('Suv limiti, sarfi va dala konturlari')}>
         {isDispatcherOrAdmin && (
           <button
             type="button"
             onClick={() => {
               setAssignedContour(null);
+              setListedId('');
               setOperatorUid(operators[0]?.uid ?? profile?.uid ?? '');
               setAdding(true);
             }}
-            className="h-9 px-3.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5"
+            className={BTN_PRIMARY}
           >
             <Plus className="w-4 h-4" />
-            Yangi fermer
+            {t('Fermer qo‘shish')}
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => exportFullReportXlsx({ farmers: filtered, waterActions: data.waterActions, schedules: data.schedules ?? [], irrigation })}
+          className={BTN}
+        >
+          <Download className="w-3.5 h-3.5 text-sky-400" />
+          {t('Eksport')} (Excel)
+        </button>
+      </SectionHead>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          title={t('Jami fermerlar')}
+          value={String(data.farmers.length)}
+          note={t('Ro‘yxatga olingan xo‘jaliklar')}
+          icon={Users}
+          tone="sky"
+        />
+        <StatCard
+          title={t('Hozir sug‘orilmoqda')}
+          value={String(openFarms.length)}
+          unit={t('ta fermer')}
+          note={t('Suv ochiq maydon: {ha} ga', { ha: openFarms.reduce((x, f) => x + f.areaHa, 0).toFixed(1) })}
+          icon={Droplets}
+          tone="emerald"
+        />
+        <StatCard
+          title={t('Limitdan oshgan')}
+          value={String(overLimit.length)}
+          unit={t('ta fermer')}
+          note={overLimit.length > 0 ? overLimit.slice(0, 4).map((f) => f.contourNumber).join(', ') : t('Hammasi me’yorda')}
+          icon={AlertTriangle}
+          tone={overLimit.length > 0 ? 'rose' : 'emerald'}
+        />
+        <StatCard
+          title={t('Jami suv sarfi')}
+          value={`≈${formatM3(sumM3(data.farmers))}`}
+          unit={t('m³')}
+          note={t('Mavsum boshidan, {ha} ga maydonga', { ha: totalArea.toFixed(1) })}
+          icon={Waves}
+          tone="sky"
+        />
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Jami fermerlar</div>
-          <div className="text-xl font-bold font-mono tabular-nums mt-1">{data.farmers.length}</div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Faol sug‘orishda</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-emerald-400 mt-1">
-            {data.farmers.filter((f) => f.status === 'open').length}
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Limitdan oshgan</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-rose-400 mt-1">
-            {overLimitCount}
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Umumiy maydon</div>
-          <div className="text-xl font-bold font-mono tabular-nums mt-1">
-            {totalArea.toFixed(1)} ga
-          </div>
-        </div>
-      </div>
-
-      {/* District-wide Paxtachi satellite map when drawer is closed */}
-      {!selected && (
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <PaxtachiFieldsMap
-            farmers={filtered}
-            selectedFarmerId={selectedId}
-            onSelectFarmer={(id) => {
-              setSelectedId(id);
-              setSelectedPlotId('');
-              setConfirmDeleteId('');
-            }}
-            onAssignContour={isDispatcherOrAdmin ? handleAssignContour : undefined}
-            heightClass="h-[340px]"
-            isOnline={isOnline}
-          />
-        </div>
-      )}
-
-      {/* List tab switcher: Active Farmers vs Free Paxtachi Contours */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-[#111827] border border-[#1E293B] p-1 gap-1">
-          <button
-            type="button"
-            onClick={() => setListTab('farmers')}
-            className={`h-9 px-3.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
-              listTab === 'farmers'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:bg-[#172033]'
-            }`}
-          >
-            Faol fermerlar ({filtered.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setListTab('free_contours');
-              setSelectedId('');
-            }}
-            className={`h-9 px-3.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
-              listTab === 'free_contours'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-300 hover:bg-[#172033]'
-            }`}
-          >
-            Bo‘sh konturlar ({freeContours.length})
-          </button>
-        </div>
-
-        {listTab === 'free_contours' && (
+        <Segments
+          value={listTab}
+          onChange={(id) => {
+            setListTab(id);
+            if (id === 'free_contours') setSelectedId('');
+          }}
+          items={[
+            { id: 'farmers', label: t('Fermerlar'), count: filtered.length },
+            { id: 'free_contours', label: t('Bo‘sh konturlar'), count: freeContours.length },
+          ]}
+        />
+        {listTab === 'free_contours' ? (
           <input
             type="text"
             value={contourQuery}
             onChange={(e) => setContourQuery(e.target.value)}
-            placeholder="Kontur raqami yoki gektar..."
-            className="h-9 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+            placeholder={t('Kontur raqami yoki gektar...')}
+            className={SELECT}
           />
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <select aria-label={t('Xodim')} value={staffFilter} onChange={(e) => { setStaffFilter(e.target.value); setPage(0); }} className={SELECT}>
+              <option value="all">{t('Barcha xodimlar')}</option>
+              {operators.map((o) => (
+                <option key={o.uid} value={o.uid}>{tName(o.displayName)} ({data.farmers.filter((f) => f.assignedOperatorUid === o.uid || f.secondOperatorUid === o.uid).length})</option>
+              ))}
+            </select>
+            <select aria-label={t('Hudud')} value={massifFilter} onChange={(e) => setMassifFilter(e.target.value)} className={SELECT}>
+              <option value="all">{t('Barcha massivlar')}</option>
+              {massifs.map((m) => (
+                <option key={m} value={m}>{tData(m)}</option>
+              ))}
+            </select>
+            <select aria-label={t('Holati')} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={SELECT}>
+              <option value="all">{t('Barcha holatlar')}</option>
+              {(['open', 'paused', 'closed', 'over_limit'] as const).map((x) => (
+                <option key={x} value={x}>{t(STATUS[x].label)}</option>
+              ))}
+              <option value="incomplete">{t('Ma’lumoti to‘liq emas')} ({data.farmers.filter(isIncomplete).length})</option>
+            </select>
+            <select aria-label={t('Ekin')} value={cropFilter} onChange={(e) => setCropFilter(e.target.value)} className={SELECT}>
+              <option value="all">{t('Barcha ekinlar')}</option>
+              {crops.map((c) => (
+                <option key={c} value={c}>{tData(c)}</option>
+              ))}
+            </select>
+          </div>
         )}
       </div>
 
       {listTab === 'free_contours' ? (
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
+        <div className="bg-surface border border-line rounded-xl overflow-hidden">
           <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
             <table className="w-full text-sm">
-              <thead className="sticky top-0 bg-[#111827] z-10">
-                <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
-                  <th className="py-2.5 px-4 font-medium">Kontur</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Maydon</th>
-                  <th className="py-2.5 px-4 font-medium">Tavsiya limit</th>
-                  <th className="py-2.5 px-4 font-medium">Koordinata</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Amal</th>
+              <thead className="sticky top-0 bg-surface z-10">
+                <tr className="text-xs text-slate-400 border-b border-line text-left">
+                  <th className="py-2.5 px-4 font-medium">{t('Kontur')}</th>
+                  <th className="py-2.5 px-4 font-medium text-right">{t('Maydon')}</th>
+                  <th className="py-2.5 px-4 font-medium">{t('Tavsiya etilgan limit')}</th>
+                  <th className="py-2.5 px-4 font-medium">{t('Koordinata')}</th>
+                  <th className="py-2.5 px-4" />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1E293B]">
+              <tbody className="divide-y divide-line">
                 {freeContours.map((c) => (
-                  <tr key={c.id} className="hover:bg-[#172033]/60">
+                  <tr key={c.id} className="hover:bg-elevated/60">
                     <td className="py-3 px-4 font-bold text-slate-100">
-                      Kontur {c.code}
+                      {t('Kontur')} {c.code}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-sky-300">
-                      {c.ha} ga
+                      {c.ha} {t('ga')}
                     </td>
                     <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-300">
-                      {formatM3(calculateSuggestedLimitM3([{ id: 'tmp', cropType: 'Paxta', areaHa: c.ha }], c.ha))} m³
+                      {formatM3(calculateSuggestedLimitM3([{ id: 'tmp', cropType: 'Paxta', areaHa: c.ha }], c.ha))} {t('m³')}
                     </td>
                     <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-400">
                       {c.center.lat.toFixed(4)}, {c.center.lng.toFixed(4)}
@@ -455,10 +566,10 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                           onClick={() => handleAssignContour(c)}
                           className="h-8 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap"
                         >
-                          + Fermer biriktirish
+                          {t('Fermer biriktirish')}
                         </button>
                       ) : (
-                        <span className="text-xs text-slate-500">Bo‘sh</span>
+                        <span className="text-xs text-slate-500">{t('Bo‘sh dala')}</span>
                       )}
                     </td>
                   </tr>
@@ -466,7 +577,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                 {freeContours.length === 0 && (
                   <tr>
                     <td colSpan={5} className="py-8 text-center text-xs text-slate-500">
-                      Bo‘sh kontur topilmadi.
+                      {t('Bo‘sh kontur topilmadi.')}
                     </td>
                   </tr>
                 )}
@@ -475,151 +586,164 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
           </div>
         </div>
       ) : (
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <div className={`${selected ? 'lg:col-span-7' : 'lg:col-span-12'} bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden`}>
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
+        <div className={`${CARD} xl:col-span-2 min-w-0 overflow-hidden`}>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
-                  <th className="py-2.5 px-4 font-medium">Fermer / Xo‘jalik</th>
-                  <th className="py-2.5 px-4 font-medium">Maydon / Ekin</th>
-                  <th className="py-2.5 px-4 font-medium">Xodim</th>
-                  <th className="py-2.5 px-4 font-medium">Sarf / Limit</th>
-                  <th className="py-2.5 px-4 font-medium">Holat</th>
+                <tr className="text-xs text-slate-400 border-b border-line text-left">
+                  <th className={TH}>{t('Fermer va xo‘jalik')}</th>
+                  <th className={TH}>{t('Maydon va ekin')}</th>
+                  <th className={`${TH} hidden 2xl:table-cell`}>{t('Xodim')}</th>
+                  <th className={TH}>{t('Jami suv sarfi')}</th>
+                  <th className={TH}>{t('Holati')}</th>
+                  <th className={TH} />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1E293B]">
-                {filtered.map((f) => {
-                  const pct = Math.min(130, Math.round((f.usedM3 / Math.max(1, f.seasonalLimitM3)) * 100));
-                  const isOver = pct > 100;
-                  const plots = normalizeFarmerPlots(f);
-                  const isSelected = selectedId === f.id;
+              <tbody className="divide-y divide-line">
+                {shown.map((f) => {
+                  const used = liveSeasonM3(f, now);
+                  const pct = f.seasonalLimitM3 > 0 ? Math.round((used / f.seasonalLimitM3) * 100) : 0;
+                  const look = STATUS[isOver(f) && f.status !== 'open' ? 'over_limit' : f.status];
                   return (
                     <tr
                       key={f.id}
-                      onClick={() => {
-                        setSelectedId(f.id);
-                        setSelectedPlotId('');
-                      }}
-                      className={`cursor-pointer transition-colors ${
-                        isSelected ? 'bg-sky-500/10' : 'hover:bg-[#172033]/60'
-                      }`}
+                      onClick={() => pickFarmer(f.id)}
+                      className={`cursor-pointer transition-colors ${selectedId === f.id ? 'bg-sky-500/10' : 'hover:bg-elevated/50'}`}
                     >
                       <td className="py-3 px-4">
-                        <div className="font-medium text-slate-100">{f.name}</div>
-                        <div className="text-xs text-slate-500">
-                          {f.farmName} · {f.contourNumber}
-                        </div>
+                        <button type="button" className="text-left font-semibold text-slate-100">{tName(f.name)}</button>
+                        {f.farmName !== f.name && <div className="text-xs text-slate-400">{tName(f.farmName)}</div>}
                       </td>
-                      <td className="py-3 px-4 text-xs">
-                        <div className="font-mono tabular-nums text-slate-200">{f.areaHa} ga</div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] text-slate-400">
-                          {plots.map((p) => (
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="tabular-nums text-slate-200">
+                          {haText(f.areaHa)} <span className="text-xs text-slate-400">{f.contourNumber}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-x-2 text-xs text-slate-400">
+                          {normalizeFarmerPlots(f).map((p) => (
                             <span key={p.id} className="inline-flex items-center gap-1">
-                              <span
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: p.color || '#10B981' }}
-                              />
-                              <span>
-                                {plots.length > 1
-                                  ? `${shortCropLabel(p.cropType)} ${p.areaHa}`
-                                  : shortCropLabel(p.cropType)}
-                              </span>
+                              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: p.color || '#10B981' }} />
+                              {tData(shortCropLabel(p.cropType))}
                             </span>
                           ))}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-300">
-                        <div>{f.assignedOperatorName}</div>
-                        <div className="text-slate-500 font-mono">#{f.assignedTabletId}</div>
+                      <td className="hidden 2xl:table-cell py-3 px-4 whitespace-nowrap">
+                        <div className="text-slate-200">{staffOf(f)}</div>
+                        {f.assignedTabletId && <div className="text-xs text-slate-400">#{f.assignedTabletId}</div>}
                       </td>
-                      <td className="py-3 px-4 min-w-[150px]">
-                        <div className="flex justify-between text-xs font-mono tabular-nums mb-1">
-                          <span className={isOver ? 'text-rose-400' : 'text-slate-200'}>
-                            {formatM3(f.usedM3)} / {formatM3(f.seasonalLimitM3)}
-                          </span>
-                          <span className="text-slate-400">{pct}%</span>
+                      <td className="py-3 px-4 min-w-36">
+                        <div className="flex items-baseline justify-between gap-3 tabular-nums whitespace-nowrap">
+                          <strong className="text-slate-50">≈{formatM3(used)} {t('m³')}</strong>
+                          <span className="text-xs text-slate-300">{t('{n} ta suv', { n: irrigation.get(f.id)?.count ?? 0 })}</span>
                         </div>
-                        <div className="h-1.5 rounded-full bg-[#0B1120] overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${isOver ? 'bg-rose-500' : pct >= 85 ? 'bg-amber-500' : 'bg-sky-500'}`}
-                            style={{ width: `${Math.min(100, pct)}%` }}
-                          />
+                        <div className={`text-xs tabular-nums mb-1 whitespace-nowrap ${pct > 100 ? 'text-rose-400 font-semibold' : 'text-slate-400'}`}>
+                          {t('Limit')}: {f.seasonalLimitM3 > 0 ? `${formatM3(f.seasonalLimitM3)} (${pct}%)` : '—'}
                         </div>
+                        <Meter pct={pct} tone={pct > 100 ? 'rose' : pct >= 85 ? 'amber' : 'sky'} />
                       </td>
-                      <td className="py-3 px-4 text-xs font-semibold">
-                        <span
-                          className={
-                            f.status === 'open'
-                              ? 'text-emerald-400'
-                              : f.status === 'paused'
-                                ? 'text-amber-400'
-                                : f.status === 'over_limit'
-                                  ? 'text-rose-400'
-                                  : 'text-slate-400'
-                          }
-                        >
-                          {f.status === 'open'
-                            ? 'OCHIQ'
-                            : f.status === 'paused'
-                              ? 'TO‘XTATILGAN'
-                              : f.status === 'over_limit'
-                                ? 'LIMITDAN OSHDI'
-                                : 'YOPILGAN'}
-                        </span>
+                      <td className="py-3 px-4">
+                        <Badge tone={look.tone}>{t(look.label)}</Badge>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex justify-end gap-2">
+                          <button type="button" aria-label={t('Ko‘rish')} title={t('Ko‘rish')} className={BTN}>
+                            <Eye className="w-3.5 h-3.5 text-sky-400" />
+                            <span className="hidden 2xl:inline">{t('Ko‘rish')}</span>
+                          </button>
+                          {isDispatcherOrAdmin && (
+                            <button
+                              type="button"
+                              aria-label={t('Tahrirlash')}
+                              title={t('Tahrirlash')}
+                              onClick={() => setEditingFarmer(true)}
+                              className={BTN}
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-sky-400" />
+                              <span className="hidden 2xl:inline">{t('Tahrirlash')}</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
                 })}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="py-8 text-center text-xs text-slate-500">
-                      Fermerlar topilmadi.
-                    </td>
+                    <td colSpan={5} className="py-10 text-center text-sm text-slate-400">{t('Fermerlar topilmadi.')}</td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+          {filtered.length > 0 && (
+            <div className="px-4 py-3 border-t border-line flex justify-between gap-3 text-sm font-semibold text-slate-50">
+              <span>{t('Jami')}: {t('{n} ta fermer', { n: filtered.length })}</span>
+              <span className="tabular-nums text-sky-400">≈{formatM3(sumM3(filtered))} {t('m³')}</span>
+            </div>
+          )}
+          <Pager page={pageNow} size={PAGE} total={filtered.length} onPage={setPage} />
         </div>
 
+        {!selected && (
+          <div className={`${CARD} p-4 min-w-0`}>
+            <PaxtachiFieldsMap
+              farmers={filtered}
+              waterActions={data.waterActions}
+              onSelectFarmer={pickFarmer}
+              onAssignContour={isDispatcherOrAdmin ? handleAssignContour : undefined}
+              heightClass="h-[440px]"
+              isOnline={isOnline}
+            />
+            <p className="mt-3 text-xs text-slate-400 flex items-center gap-1.5">
+              <MapIcon className="w-3.5 h-3.5 shrink-0" />
+              {t('Batafsil ko‘rish uchun fermerni jadvaldan yoki xaritadan tanlang')}
+            </p>
+          </div>
+        )}
+        {selected && passportOpen && (
+          <FarmerPassportModal
+            farmer={selected}
+            actions={selectedAll}
+            latestPhoto={latestPhoto}
+            onClose={() => setPassportOpen(false)}
+          />
+        )}
         {selected && editingFarmer && (
-          <FarmerEditModal key={selected.id} farmer={selected} onClose={() => setEditingFarmer(false)} />
+          <FarmerEditModal key={selected.id} farmer={selected} places={data.hydroposts} onClose={() => setEditingFarmer(false)} />
         )}
         {selected && (
-          <div className="lg:col-span-5 bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-4">
+          <div className={`${CARD} p-4 space-y-4 min-w-0`}>
             <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="font-semibold text-slate-100">{selected.name}</h3>
-                <div className="text-xs text-slate-400">
-                  {selected.farmName} · {selected.contourNumber}
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar name={selected.name} />
+                <div className="min-w-0">
+                  <h3 className="font-semibold text-slate-100">{tName(selected.name)}</h3>
+                  <div className="text-xs text-slate-400">
+                    {farmNameOf(selected)}{tData(selected.massif)}
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {isDispatcherOrAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => setEditingFarmer(true)}
-                    className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500/25 text-sky-300 text-xs font-semibold inline-flex items-center gap-1"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                    Fermerni tahrirlash
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-label="Yopish"
-                  onClick={() => {
-                    setSelectedId('');
-                    setSelectedPlotId('');
-                  }}
-                >
-                  <X className="w-4 h-4 text-slate-400 hover:text-slate-100" />
-                </button>
-              </div>
+              <button type="button" aria-label={t('Yopish')} onClick={() => pickFarmer('')} className="p-1">
+                <X className="w-4 h-4 text-slate-400 hover:text-slate-100" />
+              </button>
             </div>
 
-            {/* Real Satellite Contour Map */}
+            <div className="flex flex-wrap gap-2">
+              {isDispatcherOrAdmin && (
+                <button type="button" onClick={() => setEditingFarmer(true)} className={`${BTN} flex-1`}>
+                  <Edit3 className="w-3.5 h-3.5 text-sky-400" />
+                  {t('Tahrirlash')}
+                </button>
+              )}
+              <button type="button" onClick={() => setPassportOpen(true)} className={`${BTN} flex-1`}>
+                <FileText className="w-3.5 h-3.5 text-sky-400" />
+                {t('Pasport (PDF)')}
+              </button>
+            </div>
+
+            {irrigation.get(selected.id) && <RoundsList row={irrigation.get(selected.id)!} />}
+
             <FieldContourMap
               farmer={selected}
               selectedPlotId={selectedPlotId}
@@ -629,19 +753,20 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
             />
 
             {/* Split-crop section */}
-            <div className="p-3.5 rounded-xl bg-[#0B1120] border border-[#1E293B] space-y-2.5">
+            <div className="p-3.5 rounded-xl bg-canvas border border-line space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-200">
-                  Ekin taqsimoti ({selected.areaHa} ga)
+                  {t('Ekin taqsimoti')} ({haText(selected.areaHa)})
                 </span>
                 {isDispatcherOrAdmin && (
                   <button
                     type="button"
-                    onClick={() => openSplitEditor(selected)}
+                    // Without an area there is nothing to divide yet
+                    onClick={() => (selected.areaHa > 0 ? openSplitEditor(selected) : setEditingFarmer(true))}
                     className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500/25 text-sky-300 text-[11px] font-semibold inline-flex items-center gap-1"
                   >
                     <Edit3 className="w-3 h-3" />
-                    Tahrirlash
+                    {t('Tahrirlash')}
                   </button>
                 )}
               </div>
@@ -658,10 +783,10 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                           className="w-2.5 h-2.5 rounded-full shrink-0"
                           style={{ backgroundColor: p.color || '#10B981' }}
                         />
-                        <span className="truncate">{p.cropType}</span>
+                        <span className="truncate">{tData(p.cropType)}</span>
                       </span>
                       <span className="font-mono tabular-nums text-slate-300 shrink-0">
-                        {p.areaHa} ga <span className="text-slate-500">({pct}%)</span>
+                        {haText(p.areaHa)} {p.areaHa > 0 && <span className="text-slate-500">({pct}%)</span>}
                       </span>
                     </div>
                   );
@@ -669,11 +794,10 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
               </div>
             </div>
 
-            <div className="divide-y divide-[#1E293B] text-xs">
-              <div className="py-2 flex justify-between"><span className="text-slate-400">Massiv</span><span>{selected.massif}</span></div>
-              <div className="py-2 flex justify-between"><span className="text-slate-400">Mavsumiy limit</span><span className="font-mono">{formatM3(selected.seasonalLimitM3)} m³</span></div>
-              <div className="py-2 flex justify-between"><span className="text-slate-400">Sarflangan</span><span className="font-mono text-sky-400">{formatM3(selected.usedM3)} m³</span></div>
-              <div className="py-2 flex justify-between"><span className="text-slate-400">GPS</span><span className="font-mono">{selected.lat.toFixed(4)}, {selected.lng.toFixed(4)}</span></div>
+            <div className="divide-y divide-line text-xs">
+              <div className="py-2 flex justify-between"><span className="text-slate-400">{t('Mavsumiy limit')}</span><span className="tabular-nums">{limitText(selected.seasonalLimitM3)}</span></div>
+              <div className="py-2 flex justify-between"><span className="text-slate-400">{t('Mavsumiy sarf')}</span><span className="tabular-nums font-semibold text-sky-400">≈{formatM3(liveSeasonM3(selected, now))} {t('m³')}</span></div>
+              <div className="py-2 flex justify-between"><span className="text-slate-400">GPS</span><span className="tabular-nums">{hasPlace(selected) ? `${selected.lat.toFixed(4)}, ${selected.lng.toFixed(4)}` : '—'}</span></div>
               {isDispatcherOrAdmin && isLocalSession && (
                 <label className="py-2.5 flex items-center justify-between gap-2">
                   <span className="text-slate-400 shrink-0">Telegram Chat ID</span>
@@ -681,7 +805,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                     key={selected.id}
                     defaultValue={selected.telegramChatId ?? ''}
                     inputMode="numeric"
-                    placeholder="Botda /start bosilganda chiqadi"
+                    placeholder={t('Botda /start bosilganda chiqadi')}
                     onBlur={(e) => {
                       const telegramChatId = e.target.value.trim();
                       if (telegramChatId === (selected.telegramChatId ?? '')) return;
@@ -690,13 +814,13 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                         updatedAt: new Date().toISOString(),
                       });
                     }}
-                    className="h-8 w-[200px] px-2 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100 text-xs font-mono"
+                    className="h-8 w-[200px] px-2 rounded-lg bg-canvas border border-line text-slate-100 text-xs font-mono"
                   />
                 </label>
               )}
               {isDispatcherOrAdmin && operators.length > 0 && (
                 <div className="py-2.5 flex items-center justify-between gap-2">
-                  <span className="text-slate-400 shrink-0">Suvchi</span>
+                  <span className="text-slate-400 shrink-0">{t('Xodim')}</span>
                   <select
                     value={selected.assignedOperatorUid}
                     onChange={(e) => {
@@ -705,24 +829,44 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                       void patchDocRecord(isLocalSession, 'farmers', selected.id, {
                         assignedOperatorUid: nextOp.uid,
                         assignedOperatorName: nextOp.displayName,
-                        assignedTabletId: nextOp.tabletId || selected.assignedTabletId,
+                        assignedTabletId: nextOp.tabletId,
+                        ...(nextOp.uid === selected.secondOperatorUid ? { secondOperatorUid: '', secondOperatorName: '' } : {}),
                         updatedAt: new Date().toISOString(),
                       });
                     }}
-                    className="h-8 px-2 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100 text-xs focus:outline-none focus:border-sky-500 max-w-[200px]"
+                    className="h-8 px-2 rounded-lg bg-canvas border border-line text-slate-100 text-xs focus:outline-none focus:border-sky-500 max-w-[200px]"
                   >
                     {operators.map((op) => (
                       <option key={op.uid} value={op.uid}>
-                        {op.displayName} ({op.tabletId})
+                        {tName(op.displayName)}{tabletTag(op.tabletId)}
                       </option>
                     ))}
                   </select>
                 </div>
               )}
+              {selected.secondOperatorName && (
+                <div className="py-2 flex justify-between"><span className="text-slate-400">{t('Ikkinchi xodim')}</span><span>{tName(selected.secondOperatorName)}</span></div>
+              )}
             </div>
 
+            {selectedActions.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-slate-200">{t('Oxirgi harakatlar')}</h4>
+                <ul className="space-y-1.5 text-xs">
+                  {selectedActions.map((a) => (
+                    <li key={a.id} className="flex justify-between gap-3">
+                      <span className="text-slate-200">
+                        <strong>{t(ACTION_LOOK[a.actionType].label)}</strong> · {tData(a.reason)}
+                      </span>
+                      <span className="tabular-nums text-slate-400 whitespace-nowrap">{formatUzTimestamp(new Date(a.createdAt))}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {isAdmin && (
-              <div className="pt-2 border-t border-[#1E293B]">
+              <div className="pt-2 border-t border-line">
                 {confirmDeleteId === selected.id ? (
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -741,14 +885,14 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                       }}
                       className="h-9 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-60 text-white font-bold text-xs"
                     >
-                      {deleting ? 'O‘chirilmoqda...' : 'Ha, o‘chirish'}
+                      {deleting ? t('O‘chirilmoqda...') : t('Ha, o‘chirish')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId('')}
-                      className="h-9 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-200 font-semibold text-xs"
+                      className="h-9 rounded-lg bg-canvas border border-line text-slate-200 font-semibold text-xs"
                     >
-                      Bekor
+                      {t('Bekor qilish')}
                     </button>
                   </div>
                 ) : (
@@ -758,7 +902,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                     className="w-full h-9 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold text-xs inline-flex items-center justify-center gap-1.5"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    Fermerni o‘chirish (konturni bo‘shatish)
+                    {t('Fermerni o‘chirish')}
                   </button>
                 )}
               </div>
@@ -768,114 +912,111 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
       </div>
       )}
 
-      {/* Add Farmer Modal */}
       {adding && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleAdd}
-            className="w-full max-w-md bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-slate-100">
-                {assignedContour
-                  ? `Kontur ${assignedContour.code} ga fermer biriktirish`
-                  : 'Yangi fermer qo‘shish'}
-              </h3>
-              <button type="button" onClick={closeAddModal}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
-            </div>
-            {assignedContour && (
-              <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/40 text-xs text-emerald-200 flex items-center justify-between gap-2">
-                <span>
-                  Aniq kontur xaritadan olindi: <strong>{assignedContour.code}</strong>
-                </span>
-                <span className="font-mono font-bold text-white">{assignedContour.ha} ga</span>
-              </div>
+        <Modal
+          title={assignedContour ? t('Fermer biriktirish') : t('Yangi fermer qo‘shish')}
+          note={assignedContour ? `${t('Kontur')} ${assignedContour.code} · ${assignedContour.ha} ${t('ga')}` : undefined}
+          onClose={closeAddModal}
+        >
+          <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-400">
+            {assignedContour && unplaced.length > 0 && (
+              <label className="sm:col-span-2 block space-y-1">
+                <span>{t('Kimga biriktiriladi')}</span>
+                <select value={listedId} onChange={(e) => setListedId(e.target.value)} className={FIELD}>
+                  <option value="">{t('Yangi fermer qo‘shish')}</option>
+                  {unplaced.map((f) => (
+                    <option key={f.id} value={f.id}>{tName(f.name)} ({f.contourNumber}, {staffOf(f)})</option>
+                  ))}
+                </select>
+              </label>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Fermer ismi" className="h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100" />
-              <input required value={farmName} onChange={(e) => setFarmName(e.target.value)} placeholder="Xo‘jalik nomi" className="h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100" />
-              <input required value={contour} onChange={(e) => setContour(e.target.value)} placeholder="Kontur (#412)" className="h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100" />
-              <select value={massif} onChange={(e) => setMassif(e.target.value)} className="h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100">
+            {!listedId && (
+              <>
+                <label className="block space-y-1">
+                  <span>{t('Fermer ismi')}</span>
+                  <input required value={name} onChange={(e) => setName(e.target.value)} className={FIELD} />
+                </label>
+                <label className="block space-y-1">
+                  <span>{t('Xo‘jalik nomi')}</span>
+                  <input required value={farmName} onChange={(e) => setFarmName(e.target.value)} className={FIELD} />
+                </label>
+              </>
+            )}
+            <label className="block space-y-1">
+              <span>{t('Kontur raqami')}</span>
+              <input required value={contour} onChange={(e) => setContour(e.target.value)} placeholder="#412" className={FIELD} />
+            </label>
+            <label className="block space-y-1">
+              <span>{t('Hudud')}</span>
+              <select value={massif} onChange={(e) => setMassif(e.target.value)} className={FIELD}>
                 {PAXTACHI_MASSIFS.map((m) => (
-                  <option key={m} value={m}>{m}</option>
+                  <option key={m} value={m}>{tData(m)}</option>
                 ))}
               </select>
+            </label>
+            <label className="block space-y-1">
+              <span>{t('Maydon')}, {t('ga')}</span>
               <input
                 type="number"
                 step="0.1"
                 value={areaHa}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  setAreaHa(val);
-                  const n = Number(val);
-                  if (n > 0) {
-                    setLimitM3(String(calculateSuggestedLimitM3([{ id: 'tmp', cropType, areaHa: n }], n)));
-                  }
+                  setAreaHa(e.target.value);
+                  const n = Number(e.target.value);
+                  if (n > 0) setLimitM3(String(calculateSuggestedLimitM3([{ id: 'tmp', cropType, areaHa: n }], n)));
                 }}
-                placeholder="Maydon (ga)"
-                className="h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100"
+                className={FIELD}
               />
+            </label>
+            <label className="block space-y-1">
+              <span>{t('Ekin')}</span>
               <select
                 value={cropType}
                 onChange={(e) => {
-                  const nextCrop = e.target.value;
-                  setCropType(nextCrop);
+                  setCropType(e.target.value);
                   const n = Number(areaHa);
                   if (n > 0) {
-                    setLimitM3(String(calculateSuggestedLimitM3([{ id: 'tmp', cropType: nextCrop, areaHa: n }], n)));
+                    setLimitM3(String(calculateSuggestedLimitM3([{ id: 'tmp', cropType: e.target.value, areaHa: n }], n)));
                   }
                 }}
-                className="h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100"
+                className={FIELD}
               >
                 {CROP_CATEGORIES.map((cat) => (
-                  <optgroup key={cat.label} label={cat.label}>
+                  <optgroup key={cat.label} label={tData(cat.label)}>
                     {cat.items.map((c) => (
-                      <option key={c} value={c}>{c}</option>
+                      <option key={c} value={c}>{tData(c)}</option>
                     ))}
                   </optgroup>
                 ))}
               </select>
-              <div className="sm:col-span-2 space-y-1">
-                <input
-                  type="number"
-                  value={limitM3}
-                  onChange={(e) => setLimitM3(e.target.value)}
-                  placeholder="Limit (m³)"
-                  className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100 font-mono"
-                />
-                <div className="text-[11px] text-sky-300/90 flex items-center justify-between px-1">
-                  <span>{cropType} me’yori: {formatM3(getCropWaterNormM3PerHa(cropType))} m³/ga</span>
-                  <span className="font-mono">
-                    Tavsiya: {formatM3(calculateSuggestedLimitM3([{ id: 'tmp', cropType, areaHa: Number(areaHa) || 1 }], Number(areaHa) || 1))} m³
-                  </span>
-                </div>
-              </div>
-              {operators.length > 0 && (
-                <select
-                  value={operatorUid}
-                  onChange={(e) => setOperatorUid(e.target.value)}
-                  className="sm:col-span-2 h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-100"
-                >
+            </label>
+            <label className="sm:col-span-2 block space-y-1">
+              <span>{t('Mavsumiy limit')}, {t('m³')}</span>
+              <input type="number" value={limitM3} onChange={(e) => setLimitM3(e.target.value)} className={FIELD} />
+              <span className="block text-slate-400">
+                {t('Me’yor bo‘yicha: {n} m³/ga', { n: formatM3(getCropWaterNormM3PerHa(cropType)) })}
+              </span>
+            </label>
+            {operators.length > 0 && !listedId && (
+              <label className="sm:col-span-2 block space-y-1">
+                <span>{t('Xodim')}</span>
+                <select value={operatorUid} onChange={(e) => setOperatorUid(e.target.value)} className={FIELD}>
                   {operators.map((op) => (
                     <option key={op.uid} value={op.uid}>
-                      Suvchi: {op.displayName} ({op.tabletId})
+                      {tName(op.displayName)}{tabletTag(op.tabletId)}
                     </option>
                   ))}
                 </select>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="submit" disabled={saving} className="h-10 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm">
-                {saving ? 'Saqlanmoqda...' : 'Biriktirish'}
-              </button>
-              <button type="button" onClick={closeAddModal} className="h-10 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-200 font-semibold text-sm">
-                Bekor qilish
-              </button>
-            </div>
+              </label>
+            )}
+            <button type="submit" disabled={saving} className={BTN_PRIMARY}>
+              {saving ? t('Saqlanmoqda...') : t('Saqlash')}
+            </button>
+            <button type="button" onClick={closeAddModal} className={BTN}>
+              {t('Bekor qilish')}
+            </button>
           </form>
-        </div>
+        </Modal>
       )}
 
       {/* Multi-Crop Split Editor Modal */}
@@ -883,15 +1024,15 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <form
             onSubmit={(e) => void saveSplits(e)}
-            className="w-full max-w-lg bg-[#111827] border border-[#1E293B] rounded-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            className="w-full max-w-lg bg-surface border border-line rounded-2xl overflow-hidden flex flex-col max-h-[90vh]"
           >
-            <div className="px-5 py-4 border-b border-[#1E293B] flex items-center justify-between gap-2">
+            <div className="px-5 py-4 border-b border-line flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-100">
-                  Ekin taqsimoti — {selected.contourNumber}
+                  {t('Ekin taqsimoti')} — {selected.contourNumber}
                 </h3>
                 <div className="text-xs text-slate-400">
-                  {selected.name} · Umumiy maydon: {selected.areaHa} ga
+                  {tName(selected.name)} · {t('Umumiy maydon')}: {haText(selected.areaHa)}
                 </div>
               </div>
               <button type="button" onClick={() => setEditingSplits(false)}>
@@ -901,9 +1042,9 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {/* Live sum bar */}
-              <div className="p-3 rounded-xl bg-[#0B1120] border border-[#1E293B] space-y-2">
+              <div className="p-3 rounded-xl bg-canvas border border-line space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Taqsimlangan maydon</span>
+                  <span className="text-slate-400">{t('Taqsimlangan maydon')}</span>
                   <span
                     className={`font-mono tabular-nums font-bold ${
                       draftOver
@@ -913,7 +1054,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                           : 'text-amber-300'
                     }`}
                   >
-                    {draftTotalHa.toFixed(1)} / {selected.areaHa} ga
+                    {draftTotalHa.toFixed(1)} / {haText(selected.areaHa)}
                   </span>
                 </div>
                 <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden flex">
@@ -933,7 +1074,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                 </div>
                 {draftOver && (
                   <p className="text-[11px] text-rose-400">
-                    Jami ekin maydoni {selected.areaHa} ga dan oshmasligi kerak.
+                    {t('Jami ekin maydoni {ha} ga dan oshmasligi kerak.', { ha: selected.areaHa })}
                   </p>
                 )}
               </div>
@@ -943,7 +1084,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                 {draftPlots.map((row, idx) => (
                   <div
                     key={row.id}
-                    className="flex items-center gap-2 bg-[#0B1120] border border-[#1E293B] rounded-xl p-2.5"
+                    className="flex items-center gap-2 bg-canvas border border-line rounded-xl p-2.5"
                   >
                     <span
                       className="w-3 h-3 rounded-full shrink-0 ml-1"
@@ -961,12 +1102,12 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                           )
                         );
                       }}
-                      className="flex-1 h-9 px-2.5 rounded-lg bg-[#111827] border border-[#1E293B] text-xs text-slate-100 focus:outline-none focus:border-sky-500 min-w-0"
+                      className="flex-1 h-9 px-2.5 rounded-lg bg-surface border border-line text-xs text-slate-100 focus:outline-none focus:border-sky-500 min-w-0"
                     >
                       {CROP_CATEGORIES.map((cat) => (
-                        <optgroup key={cat.label} label={cat.label}>
+                        <optgroup key={cat.label} label={tData(cat.label)}>
                           {cat.items.map((c) => (
-                            <option key={c} value={c}>{c}</option>
+                            <option key={c} value={c}>{tData(c)}</option>
                           ))}
                         </optgroup>
                       ))}
@@ -986,9 +1127,9 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                             )
                           );
                         }}
-                        className="w-20 h-9 px-2 rounded-lg bg-[#111827] border border-[#1E293B] text-xs font-mono text-right text-slate-100 focus:outline-none focus:border-sky-500"
+                        className="w-20 h-9 px-2 rounded-lg bg-surface border border-line text-xs font-mono text-right text-slate-100 focus:outline-none focus:border-sky-500"
                       />
-                      <span className="text-xs text-slate-400 pr-1">ga</span>
+                      <span className="text-xs text-slate-400 pr-1">{t('ga')}</span>
                     </div>
                     {draftPlots.length > 1 && (
                       <button
@@ -997,7 +1138,7 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                           setDraftPlots((prev) => prev.filter((item) => item.id !== row.id))
                         }
                         className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"
-                        title="O‘chirish"
+                        title={t('O‘chirish')}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -1011,18 +1152,18 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
                   type="button"
                   disabled={draftPlots.length >= 10}
                   onClick={addDraftPlotRow}
-                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-dashed border-sky-500/50 hover:border-sky-400 text-sky-300 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
+                  className="px-3 py-2 rounded-lg bg-canvas border border-dashed border-sky-500/50 hover:border-sky-400 text-sky-300 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Ekin qo‘shish
+                  {t('Ekin qo‘shish')}
                 </button>
                 {draftPlots.length >= 2 && (
                   <button
                     type="button"
                     onClick={splitEqually}
-                    className="px-3 py-2 rounded-lg bg-[#0B1120] border border-[#1E293B] hover:border-slate-500 text-slate-300 text-xs font-medium"
+                    className="px-3 py-2 rounded-lg bg-canvas border border-line hover:border-slate-500 text-slate-300 text-xs font-medium"
                   >
-                    Teng bo‘lish
+                    {t('Teng bo‘lish')}
                   </button>
                 )}
               </div>
@@ -1034,20 +1175,20 @@ export function FarmersView({ data, globalSearch, isOnline = true }: FarmersView
               )}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-[#1E293B] grid grid-cols-2 gap-2">
+            <div className="px-5 py-3.5 border-t border-line grid grid-cols-2 gap-2">
               <button
                 type="submit"
                 disabled={savingSplits || draftOver}
                 className="h-10 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold text-xs"
               >
-                {savingSplits ? 'Saqlanmoqda...' : 'Saqlash'}
+                {savingSplits ? t('Saqlanmoqda...') : t('Saqlash')}
               </button>
               <button
                 type="button"
                 onClick={() => setEditingSplits(false)}
-                className="h-10 rounded-lg bg-[#0B1120] hover:bg-[#172033] border border-[#1E293B] text-slate-200 font-semibold text-xs"
+                className="h-10 rounded-lg bg-canvas hover:bg-elevated border border-line text-slate-200 font-semibold text-xs"
               >
-                Bekor qilish
+                {t('Bekor qilish')}
               </button>
             </div>
           </form>

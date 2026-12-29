@@ -1,4 +1,4 @@
-import type { ManagedAccount, UserRole } from '../types';
+import type { CanalLogEntry, ManagedAccount, UserRole } from '../types';
 import type { WeatherDay } from './forecast';
 import type { LocalWorkspaceSnapshot } from './localStore';
 
@@ -150,12 +150,16 @@ export interface HistoryPoint {
   t: number;
   used: number;
   hp: Record<string, number>;
+  /** Unaccounted water by control place, l/s; absent in readings from before it was recorded. */
+  miss?: Record<string, number>;
 }
 
 export const fetchPresence = () =>
   getJson('/api/presence', (j: { presence: TabletPresence[] }) => j.presence);
 export const fetchHistory = () =>
   getJson('/api/history', (j: { history: HistoryPoint[] }) => j.history);
+export const fetchCanalLog = (from: number) =>
+  getJson(`/api/canals/log?from=${Math.round(from)}`, (j: { log: CanalLogEntry[] }) => j.log);
 export const fetchWeather = () => getJson('/api/weather', (j: { days: WeatherDay[] }) => j.days);
 
 export async function sendHeartbeat(status: Record<string, unknown>): Promise<void> {
@@ -182,6 +186,29 @@ export async function fetchManagedAccounts(): Promise<ManagedAccount[]> {
   return Array.isArray(json.accounts) ? json.accounts : [];
 }
 
+export interface AccountCredential {
+  id: string;
+  displayName: string;
+  phone: string;
+  login: string;
+  /** Null for logins made before passwords could be listed. */
+  password: string | null;
+  tabletId: string;
+}
+
+async function accountsRequest<T>(path: string, method: 'GET' | 'POST'): Promise<T> {
+  const res = await fetch(`/api/accounts/${path}`, { method, credentials: 'include', headers: getAuthHeaders() });
+  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new Error(json.error || 'Server bilan aloqa yo‘q.');
+  return json;
+}
+
+export const fetchCredentials = async (): Promise<AccountCredential[]> =>
+  (await accountsRequest<{ rows: AccountCredential[] }>('credentials', 'GET')).rows;
+
+export const createMissingAccounts = async (): Promise<number> =>
+  (await accountsRequest<{ created: number }>('bulk', 'POST')).created;
+
 export async function createManagedAccount(input: {
   displayName: string;
   login: string;
@@ -189,6 +216,8 @@ export async function createManagedAccount(input: {
   tabletId: string;
   assignedMassif: string;
   role: UserRole;
+  /** Somebody already in the staff list. */
+  staffUid?: string;
 }): Promise<{ account?: ManagedAccount; error?: string }> {
   const res = await fetch('/api/accounts', {
     method: 'POST',
@@ -277,6 +306,18 @@ export async function clearSampleData(): Promise<void> {
       credentials: 'include',
       headers: getAuthHeaders(),
       body: '{}',
+    })
+  );
+}
+
+/** Gives a head of canals exactly these canals. */
+export async function assignCanals(uid: string, canals: number[]): Promise<void> {
+  await throwIfFailed(
+    await fetch('/api/canals/assign', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ uid, canals }),
     })
   );
 }

@@ -11,3 +11,4 @@ data/
 .aistudio/
 .gmp_cache/
 public/assets/aistudio/
+dev-dist/

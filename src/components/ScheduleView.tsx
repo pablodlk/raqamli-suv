@@ -1,20 +1,14 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import {
-  AlertTriangle,
-  CalendarDays,
-  CheckCircle2,
-  Clock,
-  Play,
-  Plus,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, CalendarDays, CheckCircle2, Droplets, Play, Plus, Sprout, Trash2 } from 'lucide-react';
+import { farmNameOf, haText } from '../lib/fieldText';
 import { deleteDocRecord, patchDocRecord, saveDocRecord } from '../lib/dataOps';
 import { formatM3, localDateIso } from '../lib/geo';
 import { PAXTACHI_MASSIFS } from '../lib/crops';
 import type { IrrigationSchedule, ScheduleStatus } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
+import { t, tData, tName, type TextKey } from '../lib/i18n';
 import { useAuth } from './AuthProvider';
+import { Badge, BTN, BTN_PRIMARY, CARD, FIELD, Modal, SectionHead, SELECT, StatCard, TH, type Tone } from './ui';
 
 interface ScheduleViewProps {
   data: WorkspaceData;
@@ -39,24 +33,14 @@ function schedulesOverlap(a: IrrigationSchedule, b: IrrigationSchedule): boolean
   return toMinutes(a.startTime) < toMinutes(b.endTime) && toMinutes(b.startTime) < toMinutes(a.endTime);
 }
 
-const STATUS_META: Record<ScheduleStatus, { label: string; cls: string }> = {
-  planned: {
-    label: 'Rejada',
-    cls: 'text-sky-300 bg-sky-500/15 border-sky-500/30',
-  },
-  active: {
-    label: 'Jarayonda',
-    cls: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30',
-  },
-  done: {
-    label: 'Yakunlandi',
-    cls: 'text-slate-300 bg-slate-700/40 border-slate-600/40',
-  },
-  missed: {
-    label: 'O‘tkazib yuborildi',
-    cls: 'text-rose-300 bg-rose-500/15 border-rose-500/30',
-  },
+const STATUS_META: Record<ScheduleStatus, { label: TextKey; tone: Tone }> = {
+  planned: { label: 'Rejada', tone: 'sky' },
+  active: { label: 'Jarayonda', tone: 'emerald' },
+  done: { label: 'Yakunlandi', tone: 'slate' },
+  missed: { label: 'O‘tkazib yuborildi', tone: 'rose' },
 };
+
+const uzDate = (iso: string) => iso.split('-').reverse().join('.');
 
 export function ScheduleView({ data, globalSearch }: ScheduleViewProps) {
   const { profile, isDispatcherOrAdmin, isLocalSession } = useAuth();
@@ -125,11 +109,11 @@ export function ScheduleView({ data, globalSearch }: ScheduleViewProps) {
     e.preventDefault();
     const farmer = data.farmers.find((f) => f.id === farmerId);
     if (!farmer) {
-      setFormError('Fermer xo‘jaligini tanlang.');
+      setFormError(t('Fermer xo‘jaligini tanlang.'));
       return;
     }
     if (toMinutes(endTime) <= toMinutes(startTime)) {
-      setFormError('Tugash vaqti boshlanish vaqtidan keyin bo‘lishi kerak.');
+      setFormError(t('Tugash vaqti boshlanish vaqtidan keyin bo‘lishi kerak.'));
       return;
     }
     setSaving(true);
@@ -175,186 +159,110 @@ export function ScheduleView({ data, globalSearch }: ScheduleViewProps) {
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Rejadagi navbatlar</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-sky-400 mt-1">
-            {plannedCount} ta
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Hozir jarayonda</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-emerald-400 mt-1">
-            {activeCount} ta
-          </div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Reja bo‘yicha hajm</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-100 mt-1">
-            {formatM3(totalPlannedM3)} m³
-          </div>
-        </div>
-        <div
-          className={`bg-[#111827] border rounded-xl p-4 ${
-            conflictIds.size > 0 ? 'border-amber-500/50' : 'border-[#1E293B]'
-          }`}
-        >
-          <div className="text-xs text-slate-400">Kanal to‘qnashuvlari</div>
-          <div
-            className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
-              conflictIds.size > 0 ? 'text-amber-400' : 'text-emerald-400'
-            }`}
-          >
-            {conflictIds.size} ta
-          </div>
-        </div>
-      </div>
-
-      {conflictIds.size > 0 && (
-        <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-sm text-amber-200 flex items-center gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>
-            Bir kanal/gidropostda vaqti ustma-ust tushgan navbatlar aniqlandi. Ularni sariq belgi bilan ajratib ko‘rsatdik — vaqtni tahrirlang.
-          </span>
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <input
-            type="date"
-            value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="h-10 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-sm text-slate-100 focus:outline-none focus:border-sky-500"
-          />
-          {selectedDate && (
-            <button
-              type="button"
-              onClick={() => setSelectedDate('')}
-              className="h-10 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-xs font-medium text-slate-300 hover:text-slate-100"
-            >
-              Barcha sanalar
-            </button>
-          )}
-          <select
-            value={massifFilter}
-            onChange={(e) => setMassifFilter(e.target.value)}
-            className="h-10 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-sm text-slate-100 focus:outline-none focus:border-sky-500"
-          >
-            <option value="all">Barcha massivlar</option>
-            {PAXTACHI_MASSIFS.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </div>
-
+    <div className="max-w-[1840px] mx-auto space-y-5">
+      <SectionHead title={t('Sug‘orish navbatlari')} note={t('Kim, qachon va qaysi kanaldan suv oladi')}>
         {isDispatcherOrAdmin && (
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="h-10 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm inline-flex items-center gap-1.5"
-          >
+          <button type="button" onClick={openAddModal} className={BTN_PRIMARY}>
             <Plus className="w-4 h-4" />
-            Navbat qo‘shish
+            {t('Navbat qo‘shish')}
           </button>
         )}
+      </SectionHead>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard title={t('Rejadagi navbatlar')} value={String(plannedCount)} note={t('Hali boshlanmagan')} icon={CalendarDays} tone="sky" />
+        <StatCard title={t('Hozir jarayonda')} value={String(activeCount)} note={t('Suv berilayotgan navbatlar')} icon={Droplets} tone="emerald" />
+        <StatCard title={t('Reja bo‘yicha hajm')} value={formatM3(totalPlannedM3)} unit={t('m³')} note={t('Ro‘yxatdagi {n} ta navbat', { n: filtered.length })} icon={Sprout} tone="sky" />
+        <StatCard
+          title={t('Vaqti to‘qnashganlar')}
+          value={String(conflictIds.size)}
+          note={conflictIds.size > 0 ? t('Bir kanalda bir vaqtga qo‘yilgan') : t('Hammasi me’yorda')}
+          icon={AlertTriangle}
+          tone={conflictIds.size > 0 ? 'amber' : 'emerald'}
+        />
       </div>
 
-      <div className="bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
+      <div className="flex flex-wrap items-center gap-2">
+        <input type="date" aria-label={t('Sana')} value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} className={SELECT} />
+        {selectedDate && (
+          <button type="button" onClick={() => setSelectedDate('')} className={BTN}>
+            {t('Barcha sanalar')}
+          </button>
+        )}
+        <select aria-label={t('Hudud')} value={massifFilter} onChange={(e) => setMassifFilter(e.target.value)} className={SELECT}>
+          <option value="all">{t('Barcha massivlar')}</option>
+          {PAXTACHI_MASSIFS.map((m) => (
+            <option key={m} value={m}>
+              {tData(m)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className={`${CARD} overflow-hidden`}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
-                <th className="py-3 px-4 font-medium">Sana / Vaqt</th>
-                <th className="py-3 px-4 font-medium">Fermer / Kontur</th>
-                <th className="py-3 px-4 font-medium">Gidropost / Kanal</th>
-                <th className="py-3 px-4 font-medium text-right">Reja (m³)</th>
-                <th className="py-3 px-4 font-medium">Mas’ul</th>
-                <th className="py-3 px-4 font-medium">Holat</th>
-                <th className="py-3 px-4 font-medium text-right">Amal</th>
+              <tr className="text-xs text-slate-400 border-b border-line text-left">
+                <th className={TH}>{t('Sana va vaqt')}</th>
+                <th className={TH}>{t('Fermer va xo‘jalik')}</th>
+                <th className={TH}>{t('Gidropost')}</th>
+                <th className={`${TH} text-right`}>
+                  {t('Reja')}, {t('m³')}
+                </th>
+                <th className={TH}>{t('Xodim')}</th>
+                <th className={TH}>{t('Holati')}</th>
+                <th className={TH} />
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#1E293B]">
+            <tbody className="divide-y divide-line">
               {filtered.map((s) => {
                 const isConflict = conflictIds.has(s.id);
                 const meta = STATUS_META[s.status] ?? STATUS_META.planned;
                 return (
-                  <tr
-                    key={s.id}
-                    className={isConflict ? 'bg-amber-500/5 hover:bg-amber-500/10' : 'hover:bg-[#172033]/50'}
-                  >
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="font-mono text-sm text-slate-100 inline-flex items-center gap-1.5">
-                        <CalendarDays className="w-3.5 h-3.5 text-sky-400" />
-                        {s.date}
-                      </div>
-                      <div className="text-xs font-mono text-slate-400 inline-flex items-center gap-1 mt-0.5 ml-0.5">
-                        <Clock className="w-3 h-3" />
-                        {s.startTime} – {s.endTime}
+                  <tr key={s.id} className={isConflict ? 'bg-amber-500/5 hover:bg-amber-500/10' : 'hover:bg-elevated/50'}>
+                    <td className="py-3 px-4 whitespace-nowrap tabular-nums">
+                      <div className="text-slate-100">{uzDate(s.date)}</div>
+                      <div className="text-xs text-slate-400">
+                        {s.startTime}–{s.endTime}
                       </div>
                     </td>
-                    <td className="py-3.5 px-4">
-                      <div className="font-medium text-slate-100 flex items-center gap-2">
-                        <span>{s.farmerName}</span>
-                        {isConflict && (
-                          <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                            To‘qnashuv
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-400 mt-0.5">
-                        {s.farmName} · <span className="font-mono text-sky-400">{s.contourNumber}</span>
-                        {s.notes ? ` · ${s.notes}` : ''}
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-100">{tName(s.farmerName)}</div>
+                      <div className="text-xs text-slate-400">
+                        {farmNameOf(s)}{s.contourNumber}
+                        {s.notes ? ` · ${tData(s.notes)}` : ''}
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 text-sm text-slate-200">
-                      <div>{s.hydropostName}</div>
-                      <div className="text-xs text-slate-500">{s.massif}</div>
+                    <td className="py-3 px-4">
+                      <div className="text-slate-200">{tData(s.hydropostName)}</div>
+                      <div className="text-xs text-slate-400">{tData(s.massif)}</div>
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-sm text-slate-100">
-                      {formatM3(s.plannedM3)}
+                    <td className="py-3 px-4 text-right tabular-nums text-slate-100">{formatM3(s.plannedM3)}</td>
+                    <td className="py-3 px-4 text-slate-300 whitespace-nowrap">{tName(s.operatorName)}</td>
+                    <td className="py-3 px-4">
+                      <div className="flex flex-wrap gap-1.5">
+                        <Badge tone={meta.tone}>{t(meta.label)}</Badge>
+                        {isConflict && <Badge tone="amber">{t('To‘qnashuv')}</Badge>}
+                      </div>
                     </td>
-                    <td className="py-3.5 px-4 text-sm text-slate-300 whitespace-nowrap">
-                      {s.operatorName}
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span className={`inline-flex px-2.5 py-1 rounded-md border text-xs font-semibold ${meta.cls}`}>
-                        {meta.label}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="flex justify-end gap-2">
                         {s.status === 'planned' && (
-                          <button
-                            type="button"
-                            onClick={() => void updateStatus(s, 'active')}
-                            className="h-8 px-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25 text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <Play className="w-3 h-3" />
-                            Boshlash
+                          <button type="button" onClick={() => void updateStatus(s, 'active')} className={BTN}>
+                            <Play className="w-3.5 h-3.5 text-emerald-400" />
+                            {t('Boshlash')}
                           </button>
                         )}
                         {s.status === 'active' && (
-                          <button
-                            type="button"
-                            onClick={() => void updateStatus(s, 'done')}
-                            className="h-8 px-2.5 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:bg-sky-500/25 text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <CheckCircle2 className="w-3 h-3" />
-                            Tugadi
+                          <button type="button" onClick={() => void updateStatus(s, 'done')} className={BTN}>
+                            <CheckCircle2 className="w-3.5 h-3.5 text-sky-400" />
+                            {t('Tugatish')}
                           </button>
                         )}
                         {isDispatcherOrAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(s.id)}
-                            className="h-8 w-8 rounded-lg bg-[#0B1120] border border-[#1E293B] text-slate-400 hover:text-rose-400 hover:border-rose-500/40 inline-flex items-center justify-center"
-                            aria-label="O‘chirish"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
+                          <button type="button" onClick={() => void handleDelete(s.id)} className={BTN} aria-label={t('O‘chirish')}>
+                            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
                           </button>
                         )}
                       </div>
@@ -364,8 +272,8 @@ export function ScheduleView({ data, globalSearch }: ScheduleViewProps) {
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
-                    Tanlangan sana yoki filtr bo‘yicha sug‘orish navbatlari topilmadi.
+                  <td colSpan={7} className="py-10 text-center text-sm text-slate-400">
+                    {t('Bu tanlov bo‘yicha navbat topilmadi.')}
                   </td>
                 </tr>
               )}
@@ -375,112 +283,60 @@ export function ScheduleView({ data, globalSearch }: ScheduleViewProps) {
       </div>
 
       {adding && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSave}
-            className="w-full max-w-md bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-100">Yangi sug‘orish navbati</h3>
-              <button type="button" onClick={() => setAdding(false)}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
-            </div>
-
+        <Modal title={t('Yangi sug‘orish navbati')} onClose={() => setAdding(false)}>
+          <form onSubmit={handleSave} className="space-y-3 text-xs text-slate-400">
             {formError && (
-              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
-                {formError}
-              </div>
+              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-sm text-rose-400">{formError}</div>
             )}
-
-            <label className="block space-y-1.5 text-xs">
-              <span className="text-slate-400">Fermer xo‘jaligi</span>
+            <label className="block space-y-1">
+              <span>{t('Fermer')}</span>
               <select
+                required
                 value={farmerId}
                 onChange={(e) => {
                   const id = e.target.value;
                   setFarmerId(id);
                   const f = data.farmers.find((x) => x.id === id);
-                  if (f) {
-                    setPlannedM3(String(Math.max(500, Math.round((f.areaHa * 180) / 100) * 100)));
-                  }
+                  if (f) setPlannedM3(String(Math.max(500, Math.round((f.areaHa * 180) / 100) * 100)));
                 }}
-                required
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
+                className={FIELD}
               >
                 {data.farmers.map((f) => (
                   <option key={f.id} value={f.id}>
-                    {f.name} — {f.contourNumber} ({f.areaHa} ga)
+                    {tName(f.name)} — {f.contourNumber} ({haText(f.areaHa)})
                   </option>
                 ))}
               </select>
             </label>
-
-            <div className="grid grid-cols-3 gap-2.5 text-xs">
-              <label className="col-span-3 space-y-1.5">
-                <span className="text-slate-400">Sana</span>
-                <input
-                  type="date"
-                  required
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-                />
+            <label className="block space-y-1">
+              <span>{t('Sana')}</span>
+              <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} className={FIELD} />
+            </label>
+            <div className="grid grid-cols-3 gap-3">
+              <label className="block space-y-1">
+                <span>{t('Boshlanishi')}</span>
+                <input type="time" required value={startTime} onChange={(e) => setStartTime(e.target.value)} className={FIELD} />
               </label>
-              <label className="space-y-1.5">
-                <span className="text-slate-400">Boshlanishi</span>
-                <input
-                  type="time"
-                  required
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  className="w-full h-10 px-2.5 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-                />
+              <label className="block space-y-1">
+                <span>{t('Tugashi')}</span>
+                <input type="time" required value={endTime} onChange={(e) => setEndTime(e.target.value)} className={FIELD} />
               </label>
-              <label className="space-y-1.5">
-                <span className="text-slate-400">Tugashi</span>
-                <input
-                  type="time"
-                  required
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  className="w-full h-10 px-2.5 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-                />
-              </label>
-              <label className="space-y-1.5">
-                <span className="text-slate-400">Hajm (m³)</span>
-                <input
-                  type="number"
-                  min={100}
-                  step={100}
-                  required
-                  value={plannedM3}
-                  onChange={(e) => setPlannedM3(e.target.value)}
-                  className="w-full h-10 px-2.5 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm font-mono text-slate-100"
-                />
+              <label className="block space-y-1">
+                <span>
+                  {t('Hajm')}, {t('m³')}
+                </span>
+                <input type="number" min={100} step="any" required value={plannedM3} onChange={(e) => setPlannedM3(e.target.value)} className={FIELD} />
               </label>
             </div>
-
-            <label className="block space-y-1.5 text-xs">
-              <span className="text-slate-400">Izoh (ixtiyoriy)</span>
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Masalan: Paxta 2-sug‘orish"
-                className="w-full h-10 px-3 rounded-lg bg-[#0B1120] border border-[#1E293B] text-sm text-slate-100"
-              />
+            <label className="block space-y-1">
+              <span>{t('Izoh (ixtiyoriy)')}</span>
+              <input value={notes} onChange={(e) => setNotes(e.target.value)} className={FIELD} />
             </label>
-
-            <button
-              type="submit"
-              disabled={saving}
-              className="w-full h-10 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm"
-            >
-              {saving ? 'Saqlanmoqda...' : 'Navbatni saqlash'}
+            <button type="submit" disabled={saving} className={`${BTN_PRIMARY} w-full`}>
+              {saving ? t('Saqlanmoqda...') : t('Saqlash')}
             </button>
           </form>
-        </div>
+        </Modal>
       )}
     </div>
   );

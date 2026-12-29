@@ -96,6 +96,7 @@ const FALLBACK_CROP_COLORS = [
 ];
 
 export function getCropColor(cropType: string, index = 0): string {
+  if (cropType === 'Ekin kiritilmagan') return '#64748B';
   const c = cropType.toLowerCase();
   if (c.includes('paxta')) return '#10B981';
   if (c.includes('g‘alla') || c.includes("g'alla") || c.includes('bug‘doy') || c.includes("bug'doy") || c.includes('arpa') || c.includes('javdar')) {
@@ -142,7 +143,7 @@ export function normalizeFarmerPlots(farmer: Pick<Farmer, 'cropPlots' | 'cropTyp
     {
       id: 'plot_main',
       cropType: farmer.cropType || 'Paxta',
-      areaHa: Math.round((Number(farmer.areaHa) || 1) * 10) / 10,
+      areaHa: Math.round((Number(farmer.areaHa) || 0) * 10) / 10,
       color: getCropColor(farmer.cropType || 'Paxta', 0),
     },
   ];
@@ -154,9 +155,14 @@ export function formatCropSplitSummary(farmer: Pick<Farmer, 'cropPlots' | 'cropT
   return plots.map((p) => `${shortCropLabel(p.cropType)} ${p.areaHa} ga`).join(' + ');
 }
 
+/** What the register says while nobody has entered the crop yet. */
+export const NO_CROP = 'Ekin kiritilmagan';
+
 export function matchExistingCrop(rawCrop?: string): { selected: string; custom: string } {
   const clean = (rawCrop ?? '').trim();
   if (!clean) return { selected: 'Paxta', custom: '' };
+  // Not known: the worker has to choose it
+  if (clean === NO_CROP) return { selected: '', custom: '' };
   const exact = ALL_CROPS.find((c) => c.toLowerCase() === clean.toLowerCase());
   if (exact) return { selected: exact, custom: '' };
   // Handle short names like "G‘alla" -> "G‘alla (Bug‘doy)"
@@ -187,7 +193,7 @@ export function buildDefaultFieldPolygon(
   areaHa: number,
   seedKey = ''
 ): LatLngPoint[] {
-  const safeAreaM2 = Math.max(0.5, Number(areaHa) || 10) * 10000;
+  const safeAreaM2 = Math.max(0.5, Number(areaHa) || 0) * 10000;
   const seed = stableSeed(seedKey || `${lat}_${lng}`);
   const aspect = 1.25 + ((seed % 45) / 100); // 1.25..1.69
   const widthM = Math.sqrt(safeAreaM2 * aspect);

@@ -1,6 +1,7 @@
 import type {
   AuditLog,
   Farmer,
+  FlowCorrection,
   Hydropost,
   Incident,
   IrrigationSchedule,
@@ -10,6 +11,7 @@ import type {
   UserProfile,
   WaterAction,
 } from '../types';
+import { ensureCanals } from './canals';
 import { localDateIso } from './geo';
 import { VERIFIED_FARMER_CONTOURS } from './paxtachiContours';
 import { DEFAULT_SETTINGS } from './seedService';
@@ -29,6 +31,7 @@ export interface LocalWorkspaceSnapshot {
   notifications: NotificationMessage[];
   auditLogs: AuditLog[];
   schedules: IrrigationSchedule[];
+  corrections: FlowCorrection[];
   settings: SystemSettings;
 }
 
@@ -90,7 +93,10 @@ function buildSampleActions(farmers: Farmer[]): WaterAction[] {
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export const SAMPLE_FARMER_IDS = new Set(Object.keys(VERIFIED_FARMER_CONTOURS));
+const SAMPLE_FARMER_IDS = new Set(Object.keys(VERIFIED_FARMER_CONTOURS));
+
+/** Invented farmers; server/backup.ts clears the same ones. */
+export const isSampleFarmer = (id: string): boolean => SAMPLE_FARMER_IDS.has(id) || id.startsWith('demo_');
 
 /** What a new installation starts with: no farmers and no invented readings. */
 function buildInitialSnapshot(): LocalWorkspaceSnapshot {
@@ -537,11 +543,12 @@ export function buildSampleSnapshot(): LocalWorkspaceSnapshot {
     dataVersion: CURRENT_DATA_VERSION,
     farmers,
     operators,
-    hydroposts,
+    hydroposts: ensureCanals(hydroposts),
     incidents,
     waterActions: buildSampleActions(farmers),
     photoProofs: [],
     notifications: [],
+    corrections: [],
     auditLogs: [],
     schedules,
     settings: { ...DEFAULT_SETTINGS, updatedAt: now },
@@ -707,11 +714,12 @@ export function loadLocalWorkspace(): LocalWorkspaceSnapshot {
           hydroposts: upgradedHydroposts,
           incidents: upgradedIncidents,
           schedules: hasSchedules ? parsed.schedules : [],
+          corrections: parsed.corrections ?? [],
         };
         saveLocalWorkspace(upgraded);
         return upgraded;
       }
-      return { ...parsed, schedules: parsed.schedules ?? [] };
+      return { ...parsed, schedules: parsed.schedules ?? [], corrections: parsed.corrections ?? [] };
     }
   } catch {
     // Reset on corruption

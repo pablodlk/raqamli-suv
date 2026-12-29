@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { BellRing, Download, FileSpreadsheet, Printer, Send, X } from 'lucide-react';
+import { BellRing, CalendarX2, Download, Droplets, FileSpreadsheet, Gauge, Printer, Send, Users } from 'lucide-react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  Legend,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -20,33 +21,44 @@ import {
 } from '../lib/crops';
 import { recordAuditLog } from '../lib/dataOps';
 import { exportFarmersCsvUtf8, exportFullReportXlsx } from '../lib/excelExport';
+import { farmNameOf } from '../lib/fieldText';
 import { formatM3, formatUzTimestamp } from '../lib/geo';
 import { isNotIrrigated, summarizeIrrigation } from '../lib/irrigation';
 import { sendTelegramAlert } from '../lib/serverSync';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
+import { t, tData, tName, type TextKey } from '../lib/i18n';
 import { useAuth } from './AuthProvider';
 import { ForecastPanel } from './ForecastPanel';
-import { PhotosView } from './PhotosView';
 import { ReportModal } from './ReportModal';
+import { Badge, BTN, BTN_PRIMARY, CARD, Meter, Notice, SectionHead, Segments, SELECT, StatCard, TH } from './ui';
+
+type ReportId = 'today' | '7d' | '30d' | 'season';
+const REPORTS: { id: ReportId; name: TextKey; days: number }[] = [
+  { id: 'today', name: 'Kunlik operativ hisobot', days: 1 },
+  { id: '7d', name: 'Haftalik suv sarfi hisoboti', days: 7 },
+  { id: '30d', name: 'Oylik suv sarfi hisoboti', days: 30 },
+  { id: 'season', name: 'Mavsumiy hisobot', days: 0 },
+];
+
+const TOOLTIP = {
+  backgroundColor: 'var(--color-panel)',
+  borderColor: 'var(--color-line)',
+  borderRadius: '8px',
+  fontSize: '12px',
+  color: 'var(--color-ink)',
+};
 
 interface AnalyticsViewProps {
   data: WorkspaceData;
-  globalSearch?: string;
-  defaultTab?: 'analytics' | 'photos';
 }
 
-export function AnalyticsView({
-  data,
-  globalSearch = '',
-  defaultTab = 'analytics',
-}: AnalyticsViewProps) {
+export function AnalyticsView({ data }: AnalyticsViewProps) {
   const { profile, isLocalSession } = useAuth();
-  const [tab, setTab] = useState<'analytics' | 'photos'>(defaultTab);
   const [massifFilter, setMassifFilter] = useState<string>('all');
   const [range, setRange] = useState<'all' | '7d' | '30d'>('all');
   const [limitNotice, setLimitNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [sendingLimit, setSendingLimit] = useState(false);
-  const [reportOpen, setReportOpen] = useState(false);
+  const [report, setReport] = useState<ReportId | null>(null);
 
   const farmers = useMemo(
     () => data.farmers.filter((f) => massifFilter === 'all' || f.massif === massifFilter),
@@ -72,42 +84,39 @@ export function AnalyticsView({
   const irrigationTotal = irrigationRows.reduce((s, r) => s + r.count, 0);
   const totalUsed = irrigationRows.reduce((s, r) => s + r.seasonM3, 0);
   const totalLimit = farmers.reduce((s, f) => s + f.seasonalLimitM3, 0);
-  const savedM3 = Math.max(0, totalLimit - totalUsed);
-  const efficiencyPct =
-    totalLimit > 0
-      ? Math.min(100, Math.round((1 - Math.max(0, totalUsed - totalLimit) / totalLimit) * 1000) / 10)
-      : 100;
+  const leftM3 = Math.max(0, totalLimit - totalUsed);
+  const limitPct = totalLimit > 0 ? Math.round((totalUsed / totalLimit) * 1000) / 10 : 0;
 
   const massifRows = useMemo(
     () =>
       Array.from(
-        farmers.reduce((acc, f) => {
-          const prev = acc.get(f.massif) ?? { name: f.massif.replace(' massivi', ''), sarf: 0, limit: 0 };
-          prev.sarf += Math.round(f.usedM3);
+        irrigationRows.reduce((acc, { farmer: f, seasonM3 }) => {
+          const prev = acc.get(f.massif) ?? { name: tData(f.massif), sarf: 0, limit: 0 };
+          prev.sarf += Math.round(seasonM3);
           prev.limit += Math.round(f.seasonalLimitM3);
           acc.set(f.massif, prev);
           return acc;
         }, new Map<string, { name: string; sarf: number; limit: number }>())
       ).map(([, v]) => v),
-    [farmers]
+    [irrigationRows]
   );
 
   const cropRows = useMemo(() => {
     const map = new Map<string, { name: string; m3: number; ha: number; color: string }>();
-    for (const f of farmers) {
+    for (const { farmer: f, seasonM3 } of irrigationRows) {
       const plots = normalizeFarmerPlots(f);
       const totalHa = plots.reduce((s, p) => s + p.areaHa, 0) || f.areaHa || 1;
       for (const p of plots) {
         const key = shortCropLabel(p.cropType);
         const share = p.areaHa / totalHa;
-        const prev = map.get(key) ?? { name: key, m3: 0, ha: 0, color: getCropColor(p.cropType) };
-        prev.m3 += Math.round(f.usedM3 * share);
+        const prev = map.get(key) ?? { name: tData(key), m3: 0, ha: 0, color: getCropColor(p.cropType) };
+        prev.m3 += Math.round(seasonM3 * share);
         prev.ha = Math.round((prev.ha + p.areaHa) * 10) / 10;
         map.set(key, prev);
       }
     }
     return Array.from(map.values()).sort((a, b) => b.m3 - a.m3);
-  }, [farmers]);
+  }, [irrigationRows]);
 
   const longestDry = irrigationRows
     .filter((r) => r.farmer.status !== 'open')
@@ -121,7 +130,7 @@ export function AnalyticsView({
     [farmers]
   );
 
-  // Water balance: hydropost inflow vs active open farmers' flow
+  // Main canal inflow against the flow of the registered open fields
   const mainFlowLps = useMemo(() => {
     const roots = data.hydroposts.filter((h) => !h.parentPostId);
     if (roots.length > 0) return roots.reduce((s, h) => s + (h.flowRateLps || 0), 0);
@@ -140,22 +149,46 @@ export function AnalyticsView({
   const flowLossPct =
     mainFlowLps > 0 ? Math.round((flowGapLps / mainFlowLps) * 100) : 0;
 
-  const reportSummary: [string, string][] = [
-    ['Jami sarf', `${formatM3(totalUsed)} m³`],
-    ['Mavsumiy limit', `${formatM3(totalLimit)} m³`],
-    ['Samaradorlik', `${efficiencyPct}%`],
-    ['Qoldiq suv', `${formatM3(savedM3)} m³`],
-    ['Sug‘orildi / sug‘orilmadi', `${farmers.length - notIrrigated.length} / ${notIrrigated.length} ta fermer`],
-    ['Jami sug‘orishlar', `${irrigationTotal} marta`],
-    ['Qayd etilgan amallar', `${actions.length} ta`],
-  ];
-  const reportTitle = `Suv hisoboti — ${massifFilter === 'all' ? 'barcha massivlar' : massifFilter}`;
+  const selectedReport: ReportId = range === 'all' ? 'season' : range;
+  const reports = useMemo(
+    () => REPORTS.map((r) => ({ ...r, rows: summarizeIrrigation(farmers, data.waterActions, r.id) })),
+    [farmers, data.waterActions]
+  );
+  const rowsOf = (id: ReportId) => reports.find((r) => r.id === id)?.rows ?? [];
+  const volumeOf = (id: ReportId) => rowsOf(id).reduce((s, r) => s + r.volumeM3, 0);
+  const actionsOf = (id: ReportId) => {
+    const days = REPORTS.find((r) => r.id === id)?.days ?? 0;
+    const from = days === 1 ? new Date().setHours(0, 0, 0, 0) : days ? Date.now() - days * 86400000 : 0;
+    return data.waterActions.filter(
+      (a) => (massifFilter === 'all' || a.massif === massifFilter) && Date.parse(a.createdAt) >= from
+    );
+  };
+  const summaryOf = (id: ReportId): { label: TextKey; value: string }[] => {
+    const rows = rowsOf(id);
+    const dry = rows.filter(isNotIrrigated).length;
+    return [
+      { label: 'Davrda berilgan suv', value: `≈${formatM3(volumeOf(id))} m³` },
+      { label: 'Mavsumiy sarf', value: `≈${formatM3(totalUsed)} m³` },
+      { label: 'Mavsumiy limit', value: `${formatM3(totalLimit)} m³` },
+      { label: 'Limit foizi', value: `${limitPct}%` },
+      { label: 'Qoldiq limit', value: `${formatM3(leftM3)} m³` },
+      { label: 'Sug‘organ fermerlar', value: String(rows.length - dry) },
+      { label: 'Sug‘ormagan fermerlar', value: String(dry) },
+      { label: 'Qayd etilgan amallar', value: String(actionsOf(id).length) },
+    ];
+  };
+  const autoOf = (id: ReportId) => {
+    const on = id === 'today' ? data.settings.reportDaily : id === '7d' ? data.settings.reportWeekly : undefined;
+    if (on === undefined && id !== 'today' && id !== '7d') return null;
+    return on && data.settings.telegramEnabled ? data.settings.reportTime ?? '20:00' : '';
+  };
+  const place = massifFilter === 'all' ? 'Paxtachi tumani' : massifFilter;
 
-  const sendReport = async () => {
+  const sendReport = async (id: ReportId) => {
     setSendingLimit(true);
     try {
       const res = await sendTelegramAlert(
-        `📊 ${reportTitle}\n${reportSummary.map(([k, v]) => `${k}: ${v}`).join('\n')}`,
+        `📊 ${REPORTS.find((r) => r.id === id)?.name} — ${place}\n${summaryOf(id).map((r) => `${r.label}: ${r.value}`).join('\n')}`,
         data.settings.telegramGroupId
       );
       setLimitNotice({ ok: res.ok, text: res.message });
@@ -191,175 +224,101 @@ export function AnalyticsView({
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-[#111827] border border-[#1E293B]">
-            <button
-              type="button"
-              onClick={() => setTab('analytics')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                tab === 'analytics'
-                  ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Tahlil va Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('photos')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                tab === 'photos'
-                  ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Foto-isbotlar ({data.photoProofs.length})
-            </button>
-          </div>
-          {tab === 'analytics' && (
-            <>
-              <select
-                value={massifFilter}
-                onChange={(e) => setMassifFilter(e.target.value)}
-                className="h-9 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-sm text-slate-100"
-              >
-                <option value="all">Barcha massivlar</option>
-                {PAXTACHI_MASSIFS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <div className="flex items-center p-0.5 rounded-lg bg-[#111827] border border-[#1E293B]">
-                {[
-                  { id: 'all', label: 'Barchasi' },
-                  { id: '7d', label: '7 kun' },
-                  { id: '30d', label: '30 kun' },
-                ].map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setRange(item.id as 'all' | '7d' | '30d')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                      range === item.id ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-
-        {tab === 'analytics' && (
-          <div className="flex flex-wrap items-center gap-2">
-            {nearLimitFarmers.length > 0 && (
-              <button
-                type="button"
-                disabled={sendingLimit}
-                onClick={() => void sendLimitAlerts()}
-                className="h-9 px-3.5 rounded-lg bg-[#111827] hover:bg-[#172033] border border-amber-500/40 text-amber-300 font-medium text-xs inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <BellRing className="w-3.5 h-3.5" />
-                Limit 90%+ ({nearLimitFarmers.length})
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() =>
-                exportFullReportXlsx({
-                  farmers,
-                  waterActions: actions,
-                  schedules: data.schedules ?? [],
-                })
-              }
-              className="h-9 px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              Excel (.xlsx)
-            </button>
-            <button
-              type="button"
-              onClick={() => exportFarmersCsvUtf8(farmers)}
-              className="h-9 px-3.5 rounded-lg bg-[#111827] hover:bg-[#172033] border border-[#1E293B] text-slate-200 font-medium text-xs inline-flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => setReportOpen(true)}
-              className="h-9 px-3.5 rounded-lg bg-[#111827] hover:bg-[#172033] border border-[#1E293B] text-slate-200 font-medium text-xs inline-flex items-center gap-1.5"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              PDF
-            </button>
-            <button
-              type="button"
-              disabled={sendingLimit}
-              onClick={() => void sendReport()}
-              className="h-9 px-3.5 rounded-lg bg-[#111827] hover:bg-[#172033] border border-[#1E293B] text-slate-200 font-medium text-xs inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Send className="w-3.5 h-3.5" />
-              Telegram
-            </button>
-          </div>
+    <div className="max-w-[1840px] mx-auto space-y-5">
+      <SectionHead title={t('Tahlillar va analitik hisobotlar')} note={t('Suv sarfi, limit va 7 kunlik ehtiyoj')}>
+        {nearLimitFarmers.length > 0 && (
+          <button type="button" disabled={sendingLimit} onClick={() => void sendLimitAlerts()} className={BTN}>
+            <BellRing className="w-3.5 h-3.5 text-amber-400" />
+            {t('Limiti tugayotganlar haqida xabar')} ({nearLimitFarmers.length})
+          </button>
         )}
+        <button type="button" disabled={sendingLimit} onClick={() => void sendReport(selectedReport)} className={BTN}>
+          <Send className="w-3.5 h-3.5 text-sky-400" />
+          Telegram
+        </button>
+        <button type="button" onClick={() => exportFarmersCsvUtf8(farmers)} className={BTN}>
+          <Download className="w-3.5 h-3.5 text-sky-400" />
+          CSV
+        </button>
+        <button type="button" onClick={() => setReport(selectedReport)} className={BTN}>
+          <Printer className="w-3.5 h-3.5 text-sky-400" />
+          PDF
+        </button>
+        <button
+          type="button"
+          onClick={() => exportFullReportXlsx({ farmers, waterActions: actions, schedules: data.schedules ?? [] })}
+          className={BTN_PRIMARY}
+        >
+          <FileSpreadsheet className="w-4 h-4" />
+          Excel
+        </button>
+      </SectionHead>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Segments
+          value={range}
+          onChange={setRange}
+          items={[
+            { id: 'all', label: t('Mavsum') },
+            { id: '30d', label: t('30 kun') },
+            { id: '7d', label: t('7 kun') },
+          ]}
+        />
+        <select aria-label={t('Hudud')} value={massifFilter} onChange={(e) => setMassifFilter(e.target.value)} className={SELECT}>
+          <option value="all">{t('Barcha massivlar')}</option>
+          {PAXTACHI_MASSIFS.map((m) => (
+            <option key={m} value={m}>
+              {tData(m)}
+            </option>
+          ))}
+        </select>
       </div>
 
-      {reportOpen && (
+      {report && (
         <ReportModal
-          title={reportTitle}
-          summary={reportSummary}
-          rows={irrigationRows}
-          onClose={() => setReportOpen(false)}
+          title={`${t(REPORTS.find((r) => r.id === report)?.name ?? 'Suv hisoboti')} — ${tData(place)}`}
+          summary={summaryOf(report).map((r) => [t(r.label), r.value.replace('m³', t('m³'))])}
+          rows={rowsOf(report)}
+          onClose={() => setReport(null)}
         />
       )}
 
       {limitNotice && (
-        <div
-          className={`px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
-            limitNotice.ok
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-              : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
-          }`}
-        >
-          <span>{limitNotice.text}</span>
-          <button type="button" onClick={() => setLimitNotice(null)}>
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <Notice ok={limitNotice.ok} text={tData(limitNotice.text)} onClose={() => setLimitNotice(null)} />
       )}
 
-      {tab === 'photos' ? (
-        <PhotosView data={data} globalSearch={globalSearch} />
-      ) : (
-      <>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Jami sarflangan</div>
-          <div className="text-2xl font-bold font-mono tabular-nums mt-1">{formatM3(totalUsed)} m³</div>
-          <div className="text-xs text-slate-500 mt-1">Limit: {formatM3(totalLimit)} m³</div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Samaradorlik</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-emerald-400 mt-1">{efficiencyPct}%</div>
-          <div className="text-xs text-slate-500 mt-1">{actions.length} ta qayd etilgan amal</div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Sug‘organ fermerlar</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-sky-400 mt-1">{farmers.length - notIrrigated.length} / {farmers.length}</div>
-          <div className="text-xs text-slate-500 mt-1">Jami {irrigationTotal} marta sug‘orilgan</div>
-        </div>
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Sug‘ormagan fermerlar</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-amber-400 mt-1">{notIrrigated.length} ta</div>
-          <div className="text-xs text-slate-500 mt-1">{range === 'all' ? 'Mavsum boshidan' : range === '7d' ? 'Oxirgi 7 kunda' : 'Oxirgi 30 kunda'}</div>
-        </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          title={t('Mavsumiy sarf')}
+          value={`≈${formatM3(totalUsed)}`}
+          unit={t('m³')}
+          note={t('Limit: {n} m³', { n: formatM3(totalLimit) })}
+          icon={Droplets}
+          tone="sky"
+        />
+        <StatCard
+          title={t('Limit foizi')}
+          value={`${limitPct}%`}
+          note={t('Qoldiq: {n} m³', { n: formatM3(leftM3) })}
+          icon={Gauge}
+          tone={limitPct > 100 ? 'rose' : limitPct >= 85 ? 'amber' : 'emerald'}
+        >
+          <Meter pct={limitPct} tone={limitPct > 100 ? 'rose' : limitPct >= 85 ? 'amber' : 'emerald'} />
+        </StatCard>
+        <StatCard
+          title={t('Sug‘organ fermerlar')}
+          value={`${farmers.length - notIrrigated.length} / ${farmers.length}`}
+          note={t('Jami sug‘orishlar: {n}', { n: irrigationTotal })}
+          icon={Users}
+          tone="sky"
+        />
+        <StatCard
+          title={t('Sug‘ormagan fermerlar')}
+          value={String(notIrrigated.length)}
+          note={range === 'all' ? t('Mavsum boshidan') : range === '7d' ? t('Oxirgi 7 kunda') : t('Oxirgi 30 kunda')}
+          icon={CalendarX2}
+          tone={notIrrigated.length > 0 ? 'amber' : 'emerald'}
+        />
       </div>
 
       {/* Water Balance & 7-Day Forecast */}
@@ -368,121 +327,213 @@ export function AnalyticsView({
           <ForecastPanel farmers={farmers} allFarmers={massifFilter === 'all'} />
         </div>
 
-        <div className="lg:col-span-4 bg-[#111827] border border-[#1E293B] rounded-xl p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-sm font-semibold text-slate-100">Suv balansi (yo‘qotishlar)</div>
-            <div className="text-xs text-slate-400">Bosh gidropost vs ochiq dalalar oqimi</div>
+        <div className={`${CARD} lg:col-span-4 p-4 space-y-4`}>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-100">{t('Hududlar reytingi')}</h3>
+            <p className="text-xs text-slate-400">{t('Limitdan kamroq ishlatgan hudud yuqorida')}</p>
           </div>
-          <div className="space-y-3 text-sm font-mono tabular-nums">
-            <div className="flex items-center justify-between">
-              <span className="font-sans text-xs text-slate-400">Bosh post kirimi</span>
-              <span className="text-sky-400 font-semibold">{formatM3(mainFlowLps)} l/s</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="font-sans text-xs text-slate-400">Dalalar oqimi</span>
-              <span className="text-emerald-400 font-semibold">{formatM3(farmersFlowLps)} l/s</span>
-            </div>
-            <div className="pt-2 border-t border-[#1E293B] flex items-center justify-between">
-              <span className="font-sans text-xs text-slate-400">Farq / Yo‘qotish</span>
-              <span className={flowLossPct > 25 ? 'text-rose-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                {formatM3(flowGapLps)} l/s ({flowLossPct}%)
-              </span>
-            </div>
-          </div>
-          <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-            <div
-              className={`h-full rounded-full ${flowLossPct > 25 ? 'bg-rose-500' : 'bg-emerald-500'}`}
-              style={{ width: `${Math.min(100, Math.max(0, 100 - flowLossPct))}%` }}
-            />
-          </div>
+          <ol className="space-y-4">
+            {[...massifRows]
+              .map((m) => ({ ...m, pct: m.limit > 0 ? Math.round((m.sarf / m.limit) * 1000) / 10 : 0 }))
+              .sort((a, b) => a.pct - b.pct)
+              .map((m, i) => (
+                <li key={m.name} className="space-y-1.5 text-sm">
+                  <div className="flex justify-between gap-3">
+                    <span className="text-slate-200">
+                      <span className="inline-block w-5 tabular-nums text-slate-400">{i + 1}</span>
+                      {m.name}
+                    </span>
+                    <strong className="tabular-nums text-slate-100">{m.pct}%</strong>
+                  </div>
+                  <Meter pct={m.pct} tone={m.pct > 100 ? 'rose' : m.pct >= 85 ? 'amber' : 'sky'} />
+                </li>
+              ))}
+          </ol>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-100">Massivlar bo‘yicha sarf va limit (m³)</div>
+        <div className={`${CARD} lg:col-span-5 p-4 space-y-3`}>
+          <div className="text-sm font-semibold text-slate-100">{t('Massivlar bo‘yicha sarf va limit')}, {t('m³')}</div>
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={massifRows}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+              <BarChart data={massifRows} barGap={2} maxBarSize={32}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--color-line)" vertical={false} />
                 <XAxis dataKey="name" stroke="#94A3B8" fontSize={12} />
                 <YAxis stroke="#94A3B8" fontSize={12} />
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#1E293B',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                  }}
+                  cursor={{ fill: 'var(--color-line)', fillOpacity: 0.4 }}
+                  itemStyle={{ color: 'var(--color-ink)' }}
+                  formatter={(v) => `${formatM3(Number(v))} ${t('m³')}`}
+                  contentStyle={TOOLTIP}
                 />
-                <Bar dataKey="sarf" name="Sarflangan" fill="#0EA5E9" radius={[5, 5, 0, 0]} />
-                <Bar dataKey="limit" name="Limit" fill="#334155" radius={[5, 5, 0, 0]} />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Bar isAnimationActive={false} dataKey="sarf" name={t('Sarflangan')} fill="var(--series-1)" radius={[4, 4, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="limit" name={t('Mavsumiy limit')} fill="var(--color-slate-500)" fillOpacity={0.45} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="lg:col-span-5 bg-[#111827] border border-[#1E293B] rounded-xl p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-100">Ekinlar kesimida suv sarfi</div>
+        <div className={`${CARD} lg:col-span-4 p-4 space-y-3`}>
+          <div className="text-sm font-semibold text-slate-100">{t('Ekinlar bo‘yicha suv sarfi')}</div>
           <div className="h-52">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
-                <Pie data={cropRows} dataKey="m3" nameKey="name" innerRadius={48} outerRadius={78} paddingAngle={2}>
+                <Pie data={cropRows} dataKey="m3" nameKey="name" innerRadius={48} outerRadius={78} paddingAngle={2} isAnimationActive={false} stroke="none">
                   {cropRows.map((entry) => (
                     <Cell key={entry.name} fill={entry.color} />
                   ))}
                 </Pie>
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#1E293B',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                  }}
+                  cursor={{ fill: 'var(--color-line)', fillOpacity: 0.4 }}
+                  itemStyle={{ color: 'var(--color-ink)' }}
+                  formatter={(v) => `${formatM3(Number(v))} ${t('m³')}`}
+                  contentStyle={TOOLTIP}
                 />
               </PieChart>
             </ResponsiveContainer>
           </div>
-          <div className="space-y-1.5 max-h-24 overflow-y-auto pr-1">
+          <div className="space-y-1.5">
             {cropRows.map((c) => (
               <div key={c.name} className="flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-2 text-slate-200">
                   <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
-                  {c.name} ({c.ha} ga)
+                  {c.name} ({c.ha} {t('ga')})
                 </span>
-                <span className="font-mono tabular-nums text-slate-300">{formatM3(c.m3)} m³</span>
+                <span className="tabular-nums text-slate-300">{formatM3(c.m3)} {t('m³')}</span>
               </div>
             ))}
           </div>
         </div>
+
+        <div className={`${CARD} lg:col-span-3 p-4 space-y-4`}>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-100">{t('Suv balansi')}</h3>
+            <p className="text-xs text-slate-400">{t('Bosh kanal kirimi va ochiq dalalar oqimi')}</p>
+          </div>
+          <dl className="space-y-3 text-sm tabular-nums">
+            {(
+              [
+                ['Bosh kanaldan kirim', mainFlowLps],
+                ['Ochiq dalalar oqimi', farmersFlowLps],
+                ['Farqi', flowGapLps],
+              ] as [TextKey, number][]
+            ).map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-3">
+                <dt className="text-slate-400">{t(label)}</dt>
+                <dd className="font-semibold text-slate-100">
+                  {formatM3(value)} {t('l/s')}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <div className="space-y-1.5">
+            <Meter pct={100 - flowLossPct} tone="sky" />
+            <p className="text-xs text-slate-400">
+              {t('Kirimning {n}% i ro‘yxatdagi ochiq dalalarga boryapti. Farqqa ro‘yxatda yo‘q dalalar va kanaldagi yo‘qotish kiradi.', {
+                n: 100 - flowLossPct,
+              })}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className={`${CARD} overflow-hidden`}>
+        <h3 className="px-4 py-3 border-b border-line text-sm font-semibold text-slate-100">{t('Tayyor hisobotlar')}</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-xs text-slate-400 border-b border-line text-left">
+                <th className={TH}>{t('Hisobot nomi')}</th>
+                <th className={TH}>{t('Davr')}</th>
+                <th className={`${TH} text-right`}>
+                  {t('Berilgan suv')}, {t('m³')}
+                </th>
+                <th className={TH}>{t('Telegramga avtomatik')}</th>
+                <th className={`${TH} text-right`}>{t('Yuklab olish yoki yuborish')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {reports.map((r) => {
+                const auto = autoOf(r.id);
+                const from = new Date(Date.now() - (r.days - 1) * 86400000);
+                const day = (d: Date) => formatUzTimestamp(d).slice(0, 10);
+                return (
+                  <tr key={r.id} className="hover:bg-elevated/50">
+                    <td className="py-3 px-4 font-medium text-slate-100">{t(r.name)}</td>
+                    <td className="py-3 px-4 tabular-nums text-slate-300 whitespace-nowrap">
+                      {r.days === 0 ? t('Mavsum boshidan') : r.days === 1 ? day(from) : `${day(from)} – ${day(new Date())}`}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums text-slate-100">≈{formatM3(volumeOf(r.id))}</td>
+                    <td className="py-3 px-4">
+                      {auto === null ? (
+                        <span className="text-slate-400">—</span>
+                      ) : (
+                        <Badge tone={auto ? 'emerald' : 'slate'}>{auto || t('O‘chiq')}</Badge>
+                      )}
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setReport(r.id)} className={BTN}>
+                          <Printer className="w-3.5 h-3.5 text-sky-400" />
+                          PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            exportFullReportXlsx({
+                              farmers,
+                              waterActions: actionsOf(r.id),
+                              schedules: data.schedules ?? [],
+                              filenamePrefix: `suv-hisobot-${r.id}`,
+                            })
+                          }
+                          className={BTN}
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                          Excel
+                        </button>
+                        <button type="button" disabled={sendingLimit} onClick={() => void sendReport(r.id)} className={BTN}>
+                          <Send className="w-3.5 h-3.5 text-sky-400" />
+                          Telegram
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {longestDry.length > 0 && (
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#1E293B] text-sm font-semibold text-slate-100">
-            Uzoq vaqtdan beri suv olmagan fermerlar
+        <div className={`${CARD} overflow-hidden`}>
+          <div className="px-5 py-3.5 border-b border-line text-sm font-semibold text-slate-100">
+            {t('Uzoq vaqtdan beri suv olmagan fermerlar')}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
-                  <th className="py-2.5 px-4 font-medium">Fermer</th>
-                  <th className="py-2.5 px-4 font-medium">Massiv</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Mavsumiy sarf (m³)</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Oxirgi sug‘orish</th>
+                <tr className="text-xs text-slate-400 border-b border-line text-left">
+                  <th className={TH}>{t('Fermer')}</th>
+                  <th className={TH}>{t('Hudud')}</th>
+                  <th className={`${TH} text-right`}>{t('Mavsumiy sarf')}, {t('m³')}</th>
+                  <th className={`${TH} text-right`}>{t('Oxirgi sug‘orish')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1E293B]">
+              <tbody className="divide-y divide-line">
                 {longestDry.map(({ farmer: f, seasonM3, lastMs }) => (
-                  <tr key={f.id} className="hover:bg-[#172033]/40">
+                  <tr key={f.id} className="hover:bg-elevated/40">
                     <td className="py-3 px-4">
-                      <div className="font-medium text-slate-100">{f.name}</div>
-                      <div className="text-xs text-slate-400">{f.farmName} · {f.contourNumber}</div>
+                      <div className="font-medium text-slate-100">{tName(f.name)}</div>
+                      <div className="text-xs text-slate-400">{farmNameOf(f)}{f.contourNumber}</div>
                     </td>
-                    <td className="py-3 px-4 text-sm text-slate-300">{f.massif}</td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">{formatM3(seasonM3)}</td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-amber-400">
-                      {lastMs ? formatUzTimestamp(new Date(lastMs)) : 'Qayd yo‘q'}
+                    <td className="py-3 px-4 text-sm text-slate-300">{tData(f.massif)}</td>
+                    <td className="py-3 px-4 text-right tabular-nums">{formatM3(seasonM3)}</td>
+                    <td className="py-3 px-4 text-right tabular-nums text-amber-400">
+                      {lastMs ? formatUzTimestamp(new Date(lastMs)) : t('Qayd yo‘q')}
                     </td>
                   </tr>
                 ))}
@@ -490,8 +541,6 @@ export function AnalyticsView({
             </table>
           </div>
         </div>
-      )}
-      </>
       )}
     </div>
   );

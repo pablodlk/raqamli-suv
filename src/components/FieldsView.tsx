@@ -9,13 +9,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ChevronDown, FileSpreadsheet, FileText } from 'lucide-react';
+import { CalendarX2, ChevronDown, Droplets, FileSpreadsheet, FileText, Gauge, Repeat } from 'lucide-react';
 import {
   formatCropSplitSummary,
   normalizeFarmerPlots,
   PAXTACHI_MASSIFS,
   shortCropLabel,
 } from '../lib/crops';
+import { haText } from '../lib/fieldText';
 import { exportFieldsReportXlsx } from '../lib/excelExport';
 import { formatDuration, formatM3, formatUzTimestamp } from '../lib/geo';
 import {
@@ -26,7 +27,9 @@ import {
 } from '../lib/irrigation';
 import type { Farmer } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
+import { t, tData, tName, type TextKey } from '../lib/i18n';
 import { FarmerPassportModal } from './FarmerPassportModal';
+import { Badge, BTN_PRIMARY, CARD, Meter, Pager, SectionHead, Segments, SELECT, StatCard, TH } from './ui';
 
 const STATE_UZ = { running: 'Hozir ochiq', paused: 'Pauzada', done: 'Tugagan' } as const;
 
@@ -53,10 +56,12 @@ interface FieldRow {
   lastDateLabel: string;
   daysSinceLast: number | null;
   category: FieldCategory;
-  categoryLabel: string;
+  categoryLabel: TextKey;
 }
 
-const PERIODS: { id: IrrigationPeriod; label: string }[] = [
+const PAGE = 20;
+
+const PERIODS: { id: IrrigationPeriod; label: TextKey }[] = [
   { id: 'today', label: 'Bugun' },
   { id: '7d', label: '7 kun' },
   { id: '30d', label: '30 kun' },
@@ -75,6 +80,7 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
   const [massif, setMassif] = useState<string>('all');
   const [cropFilter, setCropFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<FieldSort>('used');
+  const [page, setPage] = useState(0);
   const [passportFarmerId, setPassportFarmerId] = useState<string>('');
 
   const summary = useMemo(
@@ -115,14 +121,16 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
       const isNever = isNotIrrigated(entry);
       const isHeavy = farmer.status === 'over_limit' || limitPct >= 90;
       const category: FieldCategory = isNever ? 'never' : isHeavy ? 'heavy' : 'normal';
-      const categoryLabel =
+      const categoryLabel: TextKey =
         category === 'never'
           ? 'Sug‘ormagan'
           : category === 'heavy'
             ? limitPct > 100
               ? 'Limitdan oshgan'
               : 'Limitga yaqin'
-            : 'Me’yorida';
+            : farmer.seasonalLimitM3 > 0
+              ? 'Me’yorda'
+              : 'Limit kiritilmagan';
 
       return {
         farmer,
@@ -192,6 +200,7 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
       return b.volumeM3 - a.volumeM3;
     });
   }, [allRows, filter, massif, cropFilter, sortBy, globalSearch]);
+  const pageNow = Math.min(page, Math.max(0, Math.ceil(filteredRows.length / PAGE) - 1));
 
   const chartData = useMemo(
     () =>
@@ -200,14 +209,15 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
         .slice(0, 8)
         .map((r) => ({
           name: r.farmer.contourNumber,
+          farmer: tName(r.farmer.name),
           sarf: Math.round(r.volumeM3),
           limit: Math.round(r.farmer.seasonalLimitM3 || 0),
           color:
             r.category === 'heavy'
-              ? '#F43F5E'
+              ? 'var(--color-rose-500)'
               : r.category === 'never'
-                ? '#64748B'
-                : '#0EA5E9',
+                ? 'var(--color-slate-500)'
+                : 'var(--series-1)',
         })),
     [filteredRows]
   );
@@ -247,202 +257,139 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-semibold text-slate-100">Sug‘orish hisobi</h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Qaysi fermer qancha suv oldi, necha marta sug‘ordi va kim sug‘ormadi. Tafsilot uchun qatorni bosing.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleExport}
-          className="h-9 px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5"
-        >
+    <div className="max-w-[1840px] mx-auto space-y-5">
+      <SectionHead
+        title={t('Sug‘orish hisobi')}
+        note={t('Qaysi fermer qancha suv oldi va necha marta sug‘ordi. Tafsilot uchun qatorni bosing')}
+      >
+        <Segments value={period} onChange={setPeriod} items={PERIODS.map((p) => ({ id: p.id, label: t(p.label) }))} />
+        <button type="button" onClick={handleExport} className={BTN_PRIMARY}>
           <FileSpreadsheet className="w-4 h-4" />
-          Excel (.xlsx)
+          Excel
         </button>
+      </SectionHead>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          title={t('Davrda berilgan suv')}
+          value={`≈${formatM3(totalDistrictM3)}`}
+          unit={t('m³')}
+          note={t('Jami {n} ta dala', { n: counts.all })}
+          icon={Droplets}
+          tone="sky"
+        />
+        <StatCard
+          title={t('Sug‘ormagan fermerlar')}
+          value={String(counts.never)}
+          unit={t('ta fermer')}
+          note={t('Tanlangan davrda')}
+          icon={CalendarX2}
+          tone={counts.never > 0 ? 'amber' : 'emerald'}
+        />
+        <StatCard
+          title={t('Limitga yaqin yoki oshgan')}
+          value={String(counts.heavy)}
+          unit={t('ta fermer')}
+          note={t('Mavsumiy limitning 90% va undan ko‘pi')}
+          icon={Gauge}
+          tone={counts.heavy > 0 ? 'rose' : 'emerald'}
+        />
+        <StatCard
+          title={t('O‘rtacha sug‘orish')}
+          value={String(avgIrrigations)}
+          unit={t('marta')}
+          note={t('Hozir ochiq dalalar: {n}', { n: counts.open })}
+          icon={Repeat}
+          tone="sky"
+        />
       </div>
 
-      <div className="inline-flex gap-1 p-0.5 rounded-lg bg-[#111827] border border-[#1E293B]">
-        {PERIODS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            onClick={() => setPeriod(p.id)}
-            className={`h-9 px-4 rounded-md text-xs font-medium ${
-              period === p.id ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-
-      {/* 4 Clean KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Jami dalalar</div>
-          <div className="text-2xl font-semibold font-mono tabular-nums text-slate-100 mt-1">
-            {counts.all} <span className="text-sm font-normal text-slate-400">ta</span>
-          </div>
-          <div className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
-            {formatM3(totalDistrictM3)} m³ jami sarf
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setFilter(filter === 'never' ? 'all' : 'never')}
-          className="text-left bg-[#111827] border border-[#1E293B] hover:border-amber-500/40 rounded-xl p-4 transition-colors"
-        >
-          <div className="text-xs text-slate-400">Sug‘ormagan fermerlar</div>
-          <div className="text-2xl font-semibold font-mono tabular-nums text-amber-400 mt-1">
-            {counts.never} <span className="text-sm font-normal text-slate-400">ta</span>
-          </div>
-          <div className="text-xs text-slate-500 mt-1">Tanlangan davrda</div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter(filter === 'heavy' ? 'all' : 'heavy')}
-          className="text-left bg-[#111827] border border-[#1E293B] hover:border-rose-500/40 rounded-xl p-4 transition-colors"
-        >
-          <div className="text-xs text-slate-400">Limitga yaqin yoki oshgan</div>
-          <div className="text-2xl font-semibold font-mono tabular-nums text-rose-400 mt-1">
-            {counts.heavy} <span className="text-sm font-normal text-slate-400">ta</span>
-          </div>
-          <div className="text-xs text-slate-500 mt-1">Mavsumiy limitning 90%+</div>
-        </button>
-
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4">
-          <div className="text-xs text-slate-400">O‘rtacha sug‘orish</div>
-          <div className="text-2xl font-semibold font-mono tabular-nums text-sky-400 mt-1">
-            {avgIrrigations} <span className="text-sm font-normal text-slate-400">marta</span>
-          </div>
-          <div className="text-xs text-slate-500 mt-1">Hozir ochiq: {counts.open} ta</div>
-        </div>
-      </div>
-
-      {/* Filters Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#111827] border border-[#1E293B]">
-          {(
-            [
-              { id: 'all', label: 'Barchasi', count: counts.all },
-              { id: 'never', label: 'Sug‘ormagan', count: counts.never },
-              { id: 'heavy', label: 'Limitga yaqin', count: counts.heavy },
-              { id: 'normal', label: 'Me’yorida', count: counts.normal },
-              { id: 'open', label: 'Ochiq', count: counts.open },
-            ] as const
-          ).map((item) => {
-            const active = filter === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setFilter(item.id)}
-                className={`h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                  active
-                    ? 'bg-sky-500 text-slate-950 font-semibold'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <span>{item.label}</span>
-                <span className="font-mono tabular-nums opacity-80">{item.count}</span>
-              </button>
-            );
-          })}
-        </div>
-
+        <Segments
+          value={filter}
+          onChange={setFilter}
+          items={[
+            { id: 'all', label: t('Barchasi'), count: counts.all },
+            { id: 'never', label: t('Sug‘ormagan'), count: counts.never },
+            { id: 'heavy', label: t('Limitga yaqin'), count: counts.heavy },
+            { id: 'normal', label: t('Me’yorda'), count: counts.normal },
+            { id: 'open', label: t('Ochiq'), count: counts.open },
+          ]}
+        />
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={massif}
-            onChange={(e) => setMassif(e.target.value)}
-            className="h-9 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-xs text-slate-100"
-          >
-            <option value="all">Barcha massivlar</option>
+          <select aria-label={t('Hudud')} value={massif} onChange={(e) => setMassif(e.target.value)} className={SELECT}>
+            <option value="all">{t('Barcha massivlar')}</option>
             {PAXTACHI_MASSIFS.map((m) => (
               <option key={m} value={m}>
-                {m}
+                {tData(m)}
               </option>
             ))}
           </select>
-
-          <select
-            value={cropFilter}
-            onChange={(e) => setCropFilter(e.target.value)}
-            className="h-9 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-xs text-slate-100"
-          >
-            <option value="all">Barcha ekinlar</option>
+          <select aria-label={t('Ekin')} value={cropFilter} onChange={(e) => setCropFilter(e.target.value)} className={SELECT}>
+            <option value="all">{t('Barcha ekinlar')}</option>
             {cropOptions.map((c) => (
               <option key={c} value={c}>
-                {c}
+                {tData(c)}
               </option>
             ))}
           </select>
-
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as FieldSort)}
-            className="h-9 px-3 rounded-lg bg-[#111827] border border-[#1E293B] text-xs text-slate-100"
-          >
-            <option value="used">Sarf bo‘yicha (m³)</option>
-            <option value="m3ha">Gektariga (m³/ga)</option>
-            <option value="count">Necha marta sug‘ordi</option>
-            <option value="pct">Limit foizi (%)</option>
-            <option value="last">Oxirgi sug‘orish</option>
+          <select aria-label={t('Tartib')} value={sortBy} onChange={(e) => setSortBy(e.target.value as FieldSort)} className={SELECT}>
+            <option value="used">{t('Sarf bo‘yicha')}</option>
+            <option value="m3ha">{t('Bir gektarga sarf')}</option>
+            <option value="count">{t('Necha marta sug‘ordi')}</option>
+            <option value="pct">{t('Limit foizi')}</option>
+            <option value="last">{t('Oxirgi sug‘orish')}</option>
           </select>
         </div>
       </div>
 
       {/* Top Water Consumers Chart */}
-      {chartData.length > 0 && (
-        <div className="bg-[#111827] border border-[#1E293B] rounded-xl p-4 sm:p-5 space-y-3">
+      {chartData.some((d) => d.sarf > 0) && (
+        <div className={`${CARD} p-4 space-y-3`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-slate-100">
-              Davrda olingan suv va mavsumiy limit (m³)
+              {t('Eng ko‘p suv olgan dalalar')}, {t('m³')}
             </h3>
             <div className="flex items-center gap-4 text-[11px] text-slate-400">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" />
-                Me’yorida
+                {t('Me’yorda')}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
-                Limitga yaqin (90%+)
+                {t('Limitga yaqin yoki oshgan')}
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-slate-600" />
-                Limit
+                <span className="w-2.5 h-2.5 rounded-sm bg-slate-500/45" />
+                {t('Mavsumiy limit')}
               </span>
             </div>
           </div>
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} barGap={4}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#334155" strokeOpacity={0.35} />
+              <BarChart data={chartData} barGap={2} maxBarSize={24}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--color-line)" vertical={false} />
                 <XAxis dataKey="name" stroke="#94A3B8" fontSize={12} />
                 <YAxis stroke="#94A3B8" fontSize={12} />
                 <Tooltip
-                  cursor={{ fill: '#334155', fillOpacity: 0.3 }}
-                  itemStyle={{ color: '#F1F5F9' }}
+                  cursor={{ fill: 'var(--color-line)', fillOpacity: 0.4 }}
+                  labelFormatter={(label, items) => `${String(label)} · ${items[0]?.payload?.farmer ?? ''}`}
+                  formatter={(v) => `${formatM3(Number(v))} ${t('m³')}`}
+                  itemStyle={{ color: 'var(--color-ink)' }}
                   contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
+                    backgroundColor: 'var(--color-panel)',
+                    borderColor: 'var(--color-line)',
                     borderRadius: '8px',
                     fontSize: '12px',
-                    color: '#F1F5F9',
+                    color: 'var(--color-ink)',
                   }}
                 />
-                <Bar isAnimationActive={false} dataKey="sarf" name="Sarflangan (m³)" radius={[4, 4, 0, 0]}>
+                <Bar isAnimationActive={false} dataKey="sarf" name={t('Sarflangan')} radius={[4, 4, 0, 0]}>
                   {chartData.map((entry) => (
                     <Cell key={entry.name} fill={entry.color} />
                   ))}
                 </Bar>
-                <Bar isAnimationActive={false} dataKey="limit" name="Limit (m³)" fill="#475569" radius={[4, 4, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="limit" name={t('Mavsumiy limit')} fill="var(--color-slate-500)" fillOpacity={0.45} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -450,27 +397,27 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
       )}
 
       {/* Fields & Farmers Accountability Table */}
-      <div className="bg-[#111827] border border-[#1E293B] rounded-xl overflow-hidden">
+      <div className={`${CARD} overflow-hidden`}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-xs text-slate-400 border-b border-[#1E293B] text-left">
-                <th className="py-3 px-4 font-medium">Dala / Fermer</th>
-                <th className="py-3 px-4 font-medium">Massiv / Ekin</th>
-                <th className="py-3 px-4 font-medium text-right">Necha marta</th>
-                <th className="py-3 px-4 font-medium text-right">Sarflangan</th>
-                <th className="py-3 px-4 font-medium text-right">m³/ga</th>
-                <th className="py-3 px-4 font-medium">Limit</th>
-                <th className="py-3 px-4 font-medium">Oxirgi suv</th>
-                <th className="py-3 px-4 font-medium text-right">Pasport</th>
+              <tr className="text-xs text-slate-400 border-b border-line text-left">
+                <th className={TH}>{t('Fermer')}</th>
+                <th className={TH}>{t('Hudud va ekin')}</th>
+                <th className={`${TH} text-right`}>{t('Necha marta')}</th>
+                <th className={`${TH} text-right`}>{t('Sarflangan')}</th>
+                <th className={`${TH} text-right`}>{t('m³/ga')}</th>
+                <th className={TH}>{t('Mavsumiy limit')}</th>
+                <th className={TH}>{t('Oxirgi sug‘orish')}</th>
+                <th className={TH} />
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#1E293B]">
-              {filteredRows.map((row) => (
+            <tbody className="divide-y divide-line">
+              {filteredRows.slice(pageNow * PAGE, (pageNow + 1) * PAGE).map((row) => (
                 <Fragment key={row.farmer.id}>
                 <tr
                   onClick={() => setExpandedId(expandedId === row.farmer.id ? '' : row.farmer.id)}
-                  className="hover:bg-[#172033]/50 transition-colors cursor-pointer"
+                  className="hover:bg-elevated/50 transition-colors cursor-pointer"
                 >
                   <td className="py-3 px-4">
                     <button
@@ -478,20 +425,20 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
                       aria-expanded={expandedId === row.farmer.id}
                       className="font-medium text-slate-100 inline-flex items-center gap-1"
                     >
-                      {row.farmer.name}
+                      {tName(row.farmer.name)}
                       <ChevronDown
                         className={`w-3.5 h-3.5 text-slate-500 ${expandedId === row.farmer.id ? 'rotate-180' : ''}`}
                       />
                     </button>
-                    <div className="text-xs text-slate-400 font-mono">
-                      {row.farmer.contourNumber} · {row.farmer.areaHa} ga
+                    <div className="text-xs text-slate-400">
+                      {row.farmer.contourNumber} · {haText(row.farmer.areaHa)}
                     </div>
                   </td>
                   <td className="py-3 px-4 text-xs">
-                    <div className="text-slate-200">{row.farmer.massif.replace(' massivi', '')}</div>
-                    <div className="text-slate-400 truncate max-w-[180px]">{row.crops}</div>
+                    <div className="text-slate-200">{tData(row.farmer.massif)}</div>
+                    <div className="text-slate-400 truncate max-w-[180px]">{normalizeFarmerPlots(row.farmer).map((p) => tData(shortCropLabel(p.cropType))).join(', ')}</div>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                  <td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
                     <span
                       className={`text-sm font-semibold ${
                         row.waterCount === 0
@@ -501,49 +448,30 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
                             : 'text-slate-100'
                       }`}
                     >
-                      {row.waterCount} marta
+                      {row.waterCount}
                     </span>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                    <div className="text-slate-100 font-medium">{formatM3(row.volumeM3)} m³</div>
-                    <div className="text-[11px] text-slate-500">ulush: {row.sharePct}%</div>
+                  <td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+                    <div className="text-slate-100 font-medium">{formatM3(row.volumeM3)} {t('m³')}</div>
+                    <div className="text-[11px] text-slate-500">{t('Ulushi {n}%', { n: row.sharePct })}</div>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-300 whitespace-nowrap">
-                    {formatM3(row.m3PerHa)}
+                  <td className="py-3 px-4 text-right tabular-nums text-xs text-slate-300 whitespace-nowrap">
+                    {row.farmer.areaHa > 0 ? formatM3(row.m3PerHa) : '—'}
                   </td>
                   <td className="py-3 px-4 min-w-[130px]">
-                    <div className="flex items-center justify-between text-xs font-mono tabular-nums mb-1">
-                      <span
-                        className={
-                          row.category === 'heavy'
-                            ? 'text-rose-400 font-semibold'
-                            : row.category === 'never'
-                              ? 'text-amber-400 font-medium'
-                              : 'text-emerald-400 font-medium'
-                        }
-                      >
-                        {row.categoryLabel}
-                      </span>
-                      <span className="text-slate-400">{row.limitPct}%</span>
+                    <div className="flex items-center justify-between gap-2 text-xs tabular-nums mb-1.5">
+                      <Badge tone={row.category === 'heavy' ? 'rose' : row.category === 'never' ? 'amber' : 'emerald'}>
+                        {t(row.categoryLabel)}
+                      </Badge>
+                      <span className="text-slate-300">{row.farmer.seasonalLimitM3 > 0 ? `${row.limitPct}%` : '—'}</span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${
-                          row.category === 'heavy'
-                            ? 'bg-rose-500'
-                            : row.category === 'never'
-                              ? 'bg-amber-400'
-                              : 'bg-sky-400'
-                        }`}
-                        style={{ width: `${Math.min(100, row.limitPct)}%` }}
-                      />
-                    </div>
+                    <Meter pct={row.limitPct} tone={row.category === 'heavy' ? 'rose' : 'sky'} />
                   </td>
                   <td className="py-3 px-4 text-xs whitespace-nowrap">
-                    <div className="text-slate-200 font-mono">{row.lastDateLabel}</div>
+                    <div className="text-slate-200">{tData(row.lastDateLabel)}</div>
                     {row.daysSinceLast !== null && (
                       <div className="text-[11px] text-slate-500">
-                        {row.daysSinceLast === 0 ? 'Bugun' : `${row.daysSinceLast} kun oldin`}
+                        {row.daysSinceLast === 0 ? t('Bugun') : t('{n} kun oldin', { n: row.daysSinceLast })}
                       </div>
                     )}
                   </td>
@@ -562,29 +490,29 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
                   </td>
                 </tr>
                 {expandedId === row.farmer.id && (
-                  <tr className="bg-[#0B1120]">
+                  <tr className="bg-canvas">
                     <td colSpan={8} className="px-4 py-3">
                       {row.irrigations.length === 0 ? (
-                        <div className="text-xs text-slate-400">Bu davrda sug‘orish qayd etilmagan.</div>
+                        <div className="text-xs text-slate-400">{t('Bu davrda sug‘orish qayd etilmagan.')}</div>
                       ) : (
                         <ul className="space-y-1.5 text-xs text-slate-300">
                           {row.irrigations.map((i, idx) => (
                             <li key={i.startMs} className="flex flex-wrap gap-x-4 gap-y-0.5">
                               <span className="font-semibold text-slate-100">
-                                {row.waterCount - idx}-sug‘orish
+                                {t('{n}-sug‘orish', { n: row.waterCount - idx })}
                               </span>
                               <span className="font-mono">
                                 {formatUzTimestamp(new Date(i.startMs))} →{' '}
-                                {i.state === 'done' ? formatUzTimestamp(new Date(i.endMs)) : STATE_UZ[i.state]}
+                                {i.state === 'done' ? formatUzTimestamp(new Date(i.endMs)) : t(STATE_UZ[i.state])}
                               </span>
-                              <span className="font-mono text-slate-400">
+                              <span className="text-slate-400">
                                 {formatDuration((i.endMs - i.startMs) / 1000)}
                               </span>
-                              <span className="font-mono font-semibold text-sky-300">
-                                {i.volumeM3 === null ? 'hajmi noma’lum' : `${formatM3(i.volumeM3)} m³`}
+                              <span className="font-semibold text-sky-300">
+                                {i.volumeM3 === null ? t('Hajmi noma’lum') : `${formatM3(i.volumeM3)} ${t('m³')}`}
                               </span>
-                              <span className="text-slate-400">{i.operatorName}</span>
-                              <span className="text-slate-500">{i.reason}</span>
+                              <span className="text-slate-400">{tName(i.operatorName)}</span>
+                              <span className="text-slate-500">{tData(i.reason)}</span>
                             </li>
                           ))}
                         </ul>
@@ -597,13 +525,14 @@ export function FieldsView({ data, globalSearch }: FieldsViewProps) {
               {filteredRows.length === 0 && (
                 <tr>
                   <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
-                    Tanlangan filtr bo‘yicha dalalar topilmadi.
+                    {t('Bu tanlov bo‘yicha dala topilmadi.')}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+        <Pager page={pageNow} size={PAGE} total={filteredRows.length} onPage={setPage} />
       </div>
 
       {passportFarmerId && (() => {

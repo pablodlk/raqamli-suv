@@ -177,7 +177,7 @@ service cloud.firestore {
         && isValidId(d.operatorUid)
         && isNonEmptyStr(d.operatorName, 100)
         && isNonEmptyStr(d.tabletId, 40)
-        && d.actionType in ['open', 'pause', 'close']
+        && d.actionType in ['open', 'pause', 'close', 'measure']
         && d.reason is string && d.reason.size() >= 2 && d.reason.size() <= 300
         && isFiniteNum(d.volumeM3, 0, 100000000)
         && isFiniteNum(d.flowRateLps, 0, 100000)
@@ -212,7 +212,7 @@ service cloud.firestore {
         && isNonEmptyStr(d.operatorName, 100)
         && isNonEmptyStr(d.tabletId, 40)
         && isNonEmptyStr(d.massif, 80)
-        && d.actionType in ['open', 'pause', 'close']
+        && d.actionType in ['open', 'pause', 'close', 'measure']
         && d.reason is string && d.reason.size() >= 2 && d.reason.size() <= 300
         && isFiniteNum(d.lat, -90, 90)
         && isFiniteNum(d.lng, -180, 180)
@@ -231,8 +231,10 @@ service cloud.firestore {
         && d.keys().hasOnly([
           'name', 'code', 'parentPostId', 'kind', 'massif', 'flowRateLps',
           'maxFlowRateLps', 'waterLevelCm', 'pressureBar', 'gateOpenPercent',
-          'status', 'updatedAt'
+          'status', 'populationLps', 'responsibleUid', 'responsibleName', 'measuredAt', 'measuredBy',
+          'lossReason', 'lossReasonLps', 'lossReasonBy', 'demo', 'updatedAt'
         ])
+        && (!('populationLps' in d) || isFiniteNum(d.populationLps, 0, 100000))
         && isNonEmptyStr(d.name, 120)
         && isNonEmptyStr(d.code, 32)
         && (!('parentPostId' in d) || isOptStr(d.parentPostId, 128))
@@ -319,7 +321,7 @@ service cloud.firestore {
           'defaultSeasonalLimitM3', 'warningPercentThreshold',
           'blockGallery', 'requireGpsStamp', 'offlineSyncEnabled',
           'workHoursEnabled', 'workHoursStart', 'workHoursEnd',
-          'deviceBindingEnabled', 'geofenceMaxMeters', 'telegramEnabled',
+          'deviceBindingEnabled', 'geofenceMaxMeters', 'lossNormPercent', 'telegramEnabled',
           'telegramGroupId', 'notifyOutage', 'notifyLowBattery',
           'notifyLimit90', 'notifyNewPhoto', 'updatedBy', 'updatedAt'
         ])
@@ -336,6 +338,7 @@ service cloud.firestore {
         && (!('workHoursEnd' in d) || isOptStr(d.workHoursEnd, 10))
         && d.deviceBindingEnabled is bool
         && isFiniteNum(d.geofenceMaxMeters, 10, 50000)
+        && (!('lossNormPercent' in d) || isFiniteNum(d.lossNormPercent, 1, 100))
         && (!('telegramEnabled' in d) || d.telegramEnabled is bool)
         && (!('telegramGroupId' in d) || isOptStr(d.telegramGroupId, 64))
         && (!('notifyOutage' in d) || d.notifyOutage is bool)

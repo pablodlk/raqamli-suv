@@ -28,9 +28,12 @@ import {
   PAXTACHI_MASK_OUTER_CW,
   isInsidePaxtachi,
 } from '../lib/paxtachiBoundary';
-import { haversineDistanceMeters } from '../lib/geo';
-import type { Farmer, LatLngPoint } from '../types';
+import { haText } from '../lib/fieldText';
+import { hasPlace, haversineDistanceMeters } from '../lib/geo';
+import { t, tData, useLang, tName } from '../lib/i18n';
+import type { Farmer, LatLngPoint, WaterAction } from '../types';
 import type { PhotoPoint } from '../lib/photoPoints';
+import { FieldInfo } from './FieldInfo';
 import { CAPTION_CLASS, LeafletMap, type CaptionSide, type MapLabel, type MapShape } from './LeafletMap';
 
 const NO_PHOTOS: PhotoPoint[] = [];
@@ -235,7 +238,17 @@ function ContourOverlays({
   return null;
 }
 
-export function FieldContourMap({
+export function FieldContourMap(props: FieldContourMapProps) {
+  useLang();
+  if (hasPlace(props.farmer)) return <PlacedFieldMap {...props} />;
+  return (
+    <div className="p-5 rounded-xl bg-canvas border border-line text-center text-xs text-slate-400">
+      {t('Dalaning xaritadagi joyi hali belgilanmagan')}
+    </div>
+  );
+}
+
+function PlacedFieldMap({
   farmer,
   operatorGps,
   selectedPlotId = '',
@@ -245,6 +258,7 @@ export function FieldContourMap({
   compact = false,
   photoPoints = NO_PHOTOS,
 }: FieldContourMapProps) {
+  const lang = useLang();
   const [mapType, setMapType] = useState<'hybrid' | 'roadmap'>('hybrid');
   const [fitTrigger, setFitTrigger] = useState(0);
   const onSelectPlotRef = useRef(onSelectPlot);
@@ -311,7 +325,7 @@ export function FieldContourMap({
       ...(photoPoints.length > 0 ? [] : subPlots).map((sub) => ({
         id: sub.plot.id,
         at: sub.center,
-        lines: [shortCropLabel(sub.plot.cropType), `${sub.plot.areaHa} ga`],
+        lines: [tData(shortCropLabel(sub.plot.cropType)), `${haText(sub.plot.areaHa)}`],
         color: sub.color,
         selected: selectedPlotId === sub.plot.id,
         onClick: () => onSelectPlotRef.current?.(sub.plot.id),
@@ -321,7 +335,7 @@ export function FieldContourMap({
             {
               id: 'gate',
               at: { lat: farmer.gateLat, lng: farmer.gateLng },
-              lines: ['Suv ochish joyi'],
+              lines: [t('Suv ochish joyi')],
               color: '#10B981',
             },
           ]
@@ -335,7 +349,7 @@ export function FieldContourMap({
         captionSide: captionSide(p, photoPoints),
       })),
     ],
-    [farmer.gateLat, farmer.gateLng, photoPoints, selectedPlotId, subPlots]
+    [farmer.gateLat, farmer.gateLng, photoPoints, selectedPlotId, subPlots, lang]
   );
 
   return (
@@ -345,10 +359,10 @@ export function FieldContourMap({
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm sm:text-base font-bold text-slate-100 inline-flex items-center gap-1.5">
             <Layers className="w-4 h-4 text-sky-400" />
-            Kontur {farmer.contourNumber}
+            {t('Kontur')} {farmer.contourNumber}
           </span>
           <span className="font-mono tabular-nums text-sm sm:text-base font-bold text-sky-300">
-            {farmer.areaHa} ga
+            {haText(farmer.areaHa)}
           </span>
           {distanceToFieldM !== null && (
             <span
@@ -367,7 +381,7 @@ export function FieldContourMap({
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1">
+          <div className="inline-flex rounded-xl border border-slate-700 bg-canvas p-1 gap-1">
             <button
               type="button"
               onClick={() => setMapType('hybrid')}
@@ -377,7 +391,7 @@ export function FieldContourMap({
                   : 'text-slate-300 hover:bg-slate-800'
               }`}
             >
-              Sun’iy yo‘ldosh
+              {t('Sun’iy yo‘ldosh')}
             </button>
             <button
               type="button"
@@ -388,14 +402,14 @@ export function FieldContourMap({
                   : 'text-slate-300 hover:bg-slate-800'
               }`}
             >
-              Sxema
+              {t('Sxema')}
             </button>
           </div>
           <button
             type="button"
             onClick={() => setFitTrigger((v) => v + 1)}
-            className="h-10 w-10 rounded-xl border border-slate-600 bg-[#0B1120] hover:border-sky-400 text-sky-300 flex items-center justify-center"
-            title="Dalani markazlashtirish"
+            className="h-10 w-10 rounded-xl border border-slate-600 bg-canvas hover:border-sky-400 text-sky-300 flex items-center justify-center"
+            title={t('Dalani markazlashtirish')}
           >
             <LocateFixed className="w-4 h-4" />
           </button>
@@ -403,7 +417,7 @@ export function FieldContourMap({
       </div>
 
       {/* Interactive map canvas (explicit height required by CF2) */}
-      <div className={`relative w-full ${heightClass} rounded-xl overflow-hidden border border-[#1E293B] bg-[#0B1120]`}>
+      <div className={`relative w-full ${heightClass} rounded-xl overflow-hidden border border-line bg-canvas`}>
         {useGoogle ? (
         <APIProvider apiKey={MAPS_API_KEY} libraries={['marker']} language="uz" region="UZ">
           <GoogleMap
@@ -461,11 +475,11 @@ export function FieldContourMap({
                         style={{ backgroundColor: sub.color }}
                       />
                       <span className="text-xs sm:text-sm font-bold text-white leading-none">
-                        {shortCropLabel(sub.plot.cropType)}
+                        {tData(shortCropLabel(sub.plot.cropType))}
                       </span>
                     </div>
                     <div className="text-xs font-mono tabular-nums font-bold text-sky-300 leading-tight mt-0.5 whitespace-nowrap">
-                      {sub.plot.areaHa} ga
+                      {haText(sub.plot.areaHa)}
                     </div>
                   </div>
                 </AdvancedMarker>
@@ -523,7 +537,7 @@ export function FieldContourMap({
         <div className="pointer-events-none absolute right-3 top-3 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-500/80 text-sm text-slate-100 flex items-center gap-2 shadow-lg">
           <span className="font-bold text-white">{farmer.contourNumber}</span>
           <span className="font-mono tabular-nums text-sky-300 font-bold">
-            {farmer.areaHa} ga
+            {haText(farmer.areaHa)}
           </span>
         </div>
 
@@ -533,9 +547,9 @@ export function FieldContourMap({
               className="w-3 h-3 rounded-full shrink-0"
               style={{ backgroundColor: activeSubPlot.color }}
             />
-            <span className="font-bold">{shortCropLabel(activeSubPlot.plot.cropType)}</span>
+            <span className="font-bold">{tData(shortCropLabel(activeSubPlot.plot.cropType))}</span>
             <span className="font-mono tabular-nums font-bold text-sky-300">
-              {activeSubPlot.plot.areaHa} ga
+              {haText(activeSubPlot.plot.areaHa)}
             </span>
           </div>
         )}
@@ -545,7 +559,7 @@ export function FieldContourMap({
       {!compact && (
         <div className="space-y-2">
           {subPlots.length > 1 && (
-            <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-[#0B1120] border border-slate-700">
+            <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-canvas border border-slate-700">
               {subPlots.map((sub) => (
                 <div
                   key={`bar_${sub.plot.id}`}
@@ -569,16 +583,16 @@ export function FieldContourMap({
                   className={`h-10 px-3.5 rounded-xl border-2 text-sm font-bold inline-flex items-center gap-2 transition-all ${
                     isSelected
                       ? 'bg-slate-800 border-white text-white ring-2 ring-sky-400/50'
-                      : 'bg-[#0B1120] border-slate-700 text-slate-200 hover:border-slate-400'
+                      : 'bg-canvas border-slate-700 text-slate-200 hover:border-slate-400'
                   }`}
                 >
                   <span
                     className="w-3 h-3 rounded-full shrink-0"
                     style={{ backgroundColor: sub.color }}
                   />
-                  <span>{shortCropLabel(sub.plot.cropType)}</span>
+                  <span>{tData(shortCropLabel(sub.plot.cropType))}</span>
                   <span className="font-mono tabular-nums text-sky-300">
-                    {sub.plot.areaHa} ga
+                    {haText(sub.plot.areaHa)}
                   </span>
                 </button>
               );
@@ -598,6 +612,11 @@ const STATUS_STROKE: Record<Farmer['status'], string> = {
   closed: '#94A3B8',
   over_limit: '#F43F5E',
 };
+
+/** On the dark-blue scheme a field without water is only a white outline. */
+const SCHEME_STROKE: Record<Farmer['status'], string> = { ...STATUS_STROKE, closed: '#FFFFFF' };
+
+const FREE_ON_SCHEME = '#FDE68A';
 
 interface DistrictOverlaysProps {
   farmers: Farmer[];
@@ -743,7 +762,14 @@ export interface PaxtachiFieldsMapProps {
   farmers: Farmer[];
   selectedFarmerId?: string;
   onSelectFarmer?: (farmerId: string) => void;
+  /** When given, a click first shows the field's irrigation record over the map. */
+  waterActions?: WaterAction[];
   onAssignContour?: (contour: PaxtachiFarmlandContour) => void;
+  assignLabel?: string;
+  /** Everybody's fields when `farmers` is only a part of them: their contours are not free. */
+  registered?: Farmer[];
+  /** A new boundary being marked corner by corner; other taps do nothing meanwhile. */
+  drawing?: { points: LatLngPoint[]; onTap: (at: LatLngPoint) => void };
   operatorGps?: { lat: number; lng: number; accuracy?: number } | null;
   heightClass?: string;
   isOnline?: boolean;
@@ -751,22 +777,51 @@ export interface PaxtachiFieldsMapProps {
 }
 
 export function PaxtachiFieldsMap({
-  farmers,
+  farmers: everyone,
   selectedFarmerId = '',
   onSelectFarmer,
+  waterActions,
   onAssignContour,
+  assignLabel = t('Fermer biriktirish'),
+  registered = everyone,
+  drawing,
   operatorGps,
   heightClass = 'h-[320px] sm:h-[360px]',
   isOnline = true,
-  title = 'Samarqand viloyati, Paxtachi tumani',
+  title = t('Samarqand viloyati, Paxtachi tumani'),
 }: PaxtachiFieldsMapProps) {
+  const farmers = useMemo(() => everyone.filter(hasPlace), [everyone]);
+  const lang = useLang();
   const [mapType, setMapType] = useState<'hybrid' | 'roadmap'>('hybrid');
   const [showAllContours, setShowAllContours] = useState(true);
   const [selectedBg, setSelectedBg] = useState<PaxtachiFarmlandContour | null>(null);
   const [zoomLevel, setZoomLevel] = useState(12);
   const [fitTrigger, setFitTrigger] = useState(0);
   const onSelectFarmerRef = useRef(onSelectFarmer);
-  onSelectFarmerRef.current = onSelectFarmer;
+  const [picked, setPicked] = useState<{ id: string; key: string } | null>(null);
+  const pickedFarmer = farmers.find((f) => f.id === picked?.id);
+  onSelectFarmerRef.current = waterActions
+    ? (id) => {
+        setSelectedBg(null);
+        setPicked({ id, key: `${id}:${Date.now()}` });
+      }
+    : onSelectFarmer;
+  const highlightedId = pickedFarmer?.id ?? selectedFarmerId;
+  const scheme = mapType === 'roadmap';
+  const statusColor = scheme ? SCHEME_STROKE : STATUS_STROKE;
+  const fieldInfo = pickedFarmer && waterActions && (
+    <FieldInfo
+      farmer={pickedFarmer}
+      waterActions={waterActions}
+      onDetails={
+        onSelectFarmer &&
+        (() => {
+          setPicked(null);
+          onSelectFarmer(pickedFarmer.id);
+        })
+      }
+    />
+  );
   const onSelectBgRef = useRef((contour: PaxtachiFarmlandContour) => {
     setSelectedBg(contour);
   });
@@ -788,20 +843,20 @@ export function PaxtachiFieldsMap({
   // Keep only unassigned contours strictly inside Paxtachi district boundary
   const availableContours = useMemo(() => {
     const usedCodes = new Set(
-      farmers.map((f) => f.contourNumber.trim().toLowerCase().replace(/^#/, ''))
+      registered.map((f) => f.contourNumber.trim().toLowerCase().replace(/^#/, ''))
     );
     return PAXTACHI_FARMLAND_CONTOURS.filter((c) => {
       if (!isInsidePaxtachi(c.center.lat, c.center.lng)) return false;
       const codeNorm = c.code.trim().toLowerCase().replace(/^#/, '');
       if (usedCodes.has(codeNorm)) return false;
-      const nearFarmer = farmers.some(
+      const nearFarmer = registered.some(
         (f) =>
           Math.abs(f.lat - c.center.lat) < 0.0005 &&
           Math.abs(f.lng - c.center.lng) < 0.0005
       );
       return !nearFarmer;
     });
-  }, [farmers]);
+  }, [registered]);
 
   const totalHa = useMemo(
     () => farmers.reduce((s, f) => s + (f.areaHa || 0), 0),
@@ -814,7 +869,7 @@ export function PaxtachiFieldsMap({
   );
 
   // Google Maps needs internet; the Leaflet map draws the fields over cached tiles without it
-  const useGoogle = Boolean(MAPS_API_KEY) && isOnline;
+  const useGoogle = Boolean(MAPS_API_KEY) && isOnline && !drawing;
 
   const leafletShapes = useMemo<MapShape[]>(() => {
     const free = showAllContours ? availableContours : [];
@@ -822,10 +877,11 @@ export function PaxtachiFieldsMap({
       ...free.map((c) => ({
         id: c.id,
         points: c.points,
-        stroke: selectedBg?.id === c.id ? '#059669' : '#0284C7',
+        stroke: selectedBg?.id === c.id ? '#059669' : scheme ? FREE_ON_SCHEME : '#0284C7',
         weight: selectedBg?.id === c.id ? 4 : 1.5,
-        fill: selectedBg?.id === c.id ? '#10B981' : '#0EA5E9',
-        fillOpacity: selectedBg?.id === c.id ? 0.4 : 0.15,
+        fill: selectedBg?.id === c.id ? '#10B981' : scheme ? FREE_ON_SCHEME : '#0EA5E9',
+        // An invisible fill still takes the click
+        fillOpacity: selectedBg?.id === c.id ? 0.4 : scheme ? 0 : 0.15,
         onClick: () => onSelectBgRef.current(c),
       })),
       ...farmers.flatMap((f) => {
@@ -838,30 +894,30 @@ export function PaxtachiFieldsMap({
           ...splitPolygonByPlots(outer, normalizeFarmerPlots(f)).map((sub) => ({
             id: `${f.id}:${sub.plot.id}`,
             points: sub.points,
-            stroke: sub.color,
+            stroke: !scheme ? sub.color : f.status === 'closed' ? 'transparent' : statusColor[f.status],
             weight: 1,
-            fill: sub.color,
-            fillOpacity: selectedFarmerId === f.id ? 0.65 : 0.45,
+            fill: scheme ? statusColor[f.status] : sub.color,
+            fillOpacity: scheme && f.status === 'closed' ? 0 : highlightedId === f.id ? 0.65 : 0.45,
             onClick,
           })),
           {
             id: f.id,
             points: outer,
-            stroke: selectedFarmerId === f.id ? '#FFFFFF' : STATUS_STROKE[f.status],
-            weight: selectedFarmerId === f.id ? 5 : 3,
+            stroke: highlightedId === f.id ? '#FFFFFF' : statusColor[f.status],
+            weight: highlightedId === f.id ? 5 : 3,
             onClick,
           },
         ];
       }),
     ];
-  }, [availableContours, farmers, selectedBg?.id, selectedFarmerId, showAllContours]);
+  }, [availableContours, farmers, highlightedId, scheme, selectedBg?.id, showAllContours, statusColor]);
   const leafletLabels = useMemo<MapLabel[]>(
     () => [
       ...(showAllContours ? availableContours : []).map((c) => ({
         id: c.id,
         at: c.center,
-        lines: [`${c.code} · ${c.ha} ga`],
-        color: '#38BDF8',
+        lines: [`${c.code} · ${c.ha} ${t('ga')}`],
+        color: scheme ? FREE_ON_SCHEME : '#38BDF8',
         selected: selectedBg?.id === c.id,
         minZoom: 14,
         onClick: () => onSelectBgRef.current(c),
@@ -869,16 +925,31 @@ export function PaxtachiFieldsMap({
       ...farmers.map((f) => ({
         id: f.id,
         at: { lat: f.lat, lng: f.lng },
-        lines: [`${f.contourNumber} · ${f.areaHa} ga`, f.name],
-        color: STATUS_STROKE[f.status],
-        selected: selectedFarmerId === f.id,
+        lines: [`${f.contourNumber} · ${haText(f.areaHa)}`, tName(f.name)],
+        color: statusColor[f.status],
+        selected: highlightedId === f.id,
         onClick: () => {
           setSelectedBg(null);
           onSelectFarmerRef.current?.(f.id);
         },
       })),
     ],
-    [availableContours, farmers, selectedBg?.id, selectedFarmerId, showAllContours]
+    [availableContours, farmers, highlightedId, scheme, selectedBg?.id, showAllContours, statusColor, lang]
+  );
+  const corners = drawing?.points;
+  const shapes = useMemo<MapShape[]>(
+    () =>
+      corners
+        ? [
+            ...leafletShapes.map(({ onClick: _, ...s }) => s),
+            { id: 'new', points: corners, stroke: '#FACC15', weight: 4, ...(corners.length < 3 ? { dashedLine: true } : { fill: '#FACC15', fillOpacity: 0.3 }) },
+          ]
+        : leafletShapes,
+    [corners, leafletShapes]
+  );
+  const labels = useMemo<MapLabel[]>(
+    () => (corners ? corners.map((at, i) => ({ id: `new${i}`, at, lines: [String(i + 1)], color: '#FACC15', selected: true })) : leafletLabels),
+    [corners, leafletLabels]
   );
 
   return (
@@ -890,9 +961,9 @@ export function PaxtachiFieldsMap({
             {title}
           </span>
           <span className="font-mono tabular-nums text-slate-400">
-            {farmers.length} ta faol ({totalHa.toFixed(1)} ga)
+            {t('{n} ta dala ({ha} ga)', { n: farmers.length, ha: totalHa.toFixed(1) })}
             {showAllContours && availableContours.length > 0 && (
-              <> · {availableContours.length} ta bo‘sh kontur ({allContoursTotalHa.toFixed(0)} ga)</>
+              <> · {t('{n} ta bo‘sh kontur ({ha} ga)', { n: availableContours.length, ha: allContoursTotalHa.toFixed(0) })}</>
             )}
           </span>
         </div>
@@ -907,13 +978,13 @@ export function PaxtachiFieldsMap({
             className={`h-9 px-3.5 rounded-xl border-2 text-xs sm:text-sm font-bold transition-all ${
               showAllContours
                 ? 'border-white bg-sky-500 text-slate-950 shadow-sm'
-                : 'border-slate-700 bg-[#0B1120] text-slate-300 hover:border-slate-500'
+                : 'border-slate-700 bg-canvas text-slate-300 hover:border-slate-500'
             }`}
-            title="Paxtachidagi bo‘sh qishloq xo‘jaligi konturlarini ko‘rsatish/yashirish"
+            title={t('Bo‘sh konturlarni ko‘rsatish yoki yashirish')}
           >
-            Konturlar ({availableContours.length})
+            {t('Konturlar')} ({availableContours.length})
           </button>
-          <div className="inline-flex rounded-xl border border-slate-700 bg-[#0B1120] p-1 gap-1">
+          <div className="inline-flex rounded-xl border border-slate-700 bg-canvas p-1 gap-1">
             <button
               type="button"
               onClick={() => setMapType('hybrid')}
@@ -923,7 +994,7 @@ export function PaxtachiFieldsMap({
                   : 'text-slate-300 hover:bg-slate-800'
               }`}
             >
-              Sun’iy yo‘ldosh
+              {t('Sun’iy yo‘ldosh')}
             </button>
             <button
               type="button"
@@ -934,7 +1005,7 @@ export function PaxtachiFieldsMap({
                   : 'text-slate-300 hover:bg-slate-800'
               }`}
             >
-              Sxema
+              {t('Sxema')}
             </button>
           </div>
           <button
@@ -943,15 +1014,15 @@ export function PaxtachiFieldsMap({
               setSelectedBg(null);
               setFitTrigger((v) => v + 1);
             }}
-            className="h-10 w-10 rounded-xl border border-slate-600 bg-[#0B1120] hover:border-sky-400 text-sky-300 flex items-center justify-center"
-            title="Barcha dalalarni ko‘rsatish"
+            className="h-10 w-10 rounded-xl border border-slate-600 bg-canvas hover:border-sky-400 text-sky-300 flex items-center justify-center"
+            title={t('Barcha dalalarni ko‘rsatish')}
           >
             <LocateFixed className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      <div className={`relative w-full ${heightClass} rounded-xl overflow-hidden border border-[#1E293B] bg-[#0B1120]`}>
+      <div className={`relative w-full ${heightClass} rounded-xl overflow-hidden border border-line bg-canvas`}>
         {useGoogle ? (
         <APIProvider apiKey={MAPS_API_KEY} libraries={['marker']} language="uz" region="UZ">
           <GoogleMap
@@ -980,7 +1051,7 @@ export function PaxtachiFieldsMap({
             <DistrictOverlays
               farmers={farmers}
               farmersKey={farmersKey}
-              selectedFarmerId={selectedFarmerId}
+              selectedFarmerId={highlightedId}
               onSelectFarmerRef={onSelectFarmerRef}
               showAllContours={showAllContours}
               availableContours={availableContours}
@@ -1017,7 +1088,7 @@ export function PaxtachiFieldsMap({
 
             {/* Active farmer fields with contour #, exact ha, crop names & farmer */}
             {farmers.map((f) => {
-              const isSelected = selectedFarmerId === f.id;
+              const isSelected = highlightedId === f.id;
               const dotColor = STATUS_STROKE[f.status];
               const plots = normalizeFarmerPlots(f);
               const cropBadge = plots
@@ -1029,7 +1100,7 @@ export function PaxtachiFieldsMap({
                   position={{ lat: f.lat, lng: f.lng }}
                   onClick={() => {
                     setSelectedBg(null);
-                    onSelectFarmer?.(f.id);
+                    onSelectFarmerRef.current?.(f.id);
                   }}
                   title={`${f.name} — ${f.farmName} (${f.contourNumber}, ${f.areaHa} ga: ${cropBadge})`}
                   zIndex={isSelected ? 35 : 22}
@@ -1050,7 +1121,7 @@ export function PaxtachiFieldsMap({
                         {f.contourNumber}
                       </span>
                       <span className="text-[11px] font-mono font-semibold text-sky-300 leading-none">
-                        {f.areaHa} ga
+                        {haText(f.areaHa)}
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-200 leading-tight mt-0.5 whitespace-nowrap max-w-[140px] truncate">
@@ -1081,24 +1152,49 @@ export function PaxtachiFieldsMap({
         ) : (
           <LeafletMap
             satellite={mapType === 'hybrid'}
-            shapes={leafletShapes}
-            labels={leafletLabels}
+            shapes={shapes}
+            labels={labels}
+            onTap={drawing?.onTap}
+            popup={
+              picked && pickedFarmer && fieldInfo
+                ? { key: picked.key, at: pickedFarmer, content: fieldInfo, onClose: () => setPicked(null) }
+                : null
+            }
             gps={operatorGps}
-            fitPoints={farmers.length > 0 ? farmers : DISTRICT_CORNERS}
+            fitPoints={
+              farmers.length > 0
+                ? farmers
+                : availableContours.length > 0
+                  ? availableContours.map((c) => c.center)
+                  : DISTRICT_CORNERS
+            }
             fitKey={`${fitTrigger}:${farmers.length > 0}`}
           />
         )}
 
-        {selectedBg && (
+        {useGoogle && fieldInfo && (
+          <div className="absolute left-3 bottom-3 w-72 p-3 rounded-xl bg-surface border border-line shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setPicked(null)}
+              aria-label={t('Yopish')}
+              className="absolute right-2 top-2 text-slate-400"
+            >
+              ✕
+            </button>
+            {fieldInfo}
+          </div>
+        )}
+        {selectedBg && !drawing && (
           <div className="absolute left-3 right-3 sm:right-auto bottom-3 px-4 py-2.5 rounded-xl bg-slate-950/95 border-2 border-emerald-400/80 text-xs text-slate-100 flex flex-wrap items-center justify-between gap-3 shadow-2xl">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="text-sm font-bold text-white">
-                Kontur {selectedBg.code}
+                {t('Kontur')} {selectedBg.code}
               </span>
               <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 font-mono tabular-nums font-bold text-sky-200">
-                {selectedBg.ha} ga
+                {selectedBg.ha} {t('ga')}
               </span>
-              <span className="text-emerald-300 font-semibold">Bo‘sh dala</span>
+              <span className="text-emerald-300 font-semibold">{t('Bo‘sh dala')}</span>
             </div>
             <div className="flex items-center gap-2">
               {onAssignContour && (
@@ -1111,14 +1207,14 @@ export function PaxtachiFieldsMap({
                   }}
                   className="h-9 px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition-colors"
                 >
-                  + Fermer biriktirish
+                  + {assignLabel}
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setSelectedBg(null)}
                 className="h-9 w-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white inline-flex items-center justify-center"
-                aria-label="Yopish"
+                aria-label={t('Yopish')}
               >
                 ✕
               </button>
@@ -1131,24 +1227,38 @@ export function PaxtachiFieldsMap({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-          Suv ochiq
+          {t('Suv ochiq')}
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-          To‘xtatilgan
+          {t('To‘xtatilgan')}
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-          Limitdan oshgan
+          {t('Limitdan oshgan')}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
-          Yopilgan
+          <span
+            className={`w-2.5 h-2.5 ${scheme ? 'rounded-sm border border-slate-300' : 'rounded-full bg-slate-400'}`}
+          />
+          {t('Yopilgan')}
         </span>
+        {scheme && !useGoogle && (
+          <>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-4 h-[3px] rounded-full" style={{ backgroundColor: '#4DB5FF' }} />
+              {t('Kanal va ariqlar')}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-4 h-0.5 rounded-full" style={{ backgroundColor: '#7F9DC2' }} />
+              {t('Yo‘llar')}
+            </span>
+          </>
+        )}
         {showAllContours && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm border border-sky-400 bg-sky-400/20" />
-            Qishloq xo‘jaligi konturi (yaqinlashtirsangiz o‘lcham chiqadi)
+            <span className="w-2.5 h-2.5 rounded-sm border" style={{ borderColor: scheme ? FREE_ON_SCHEME : '#38BDF8' }} />
+            {t('Bo‘sh kontur (yaqinlashtirsangiz o‘lchami chiqadi)')}
           </span>
         )}
         <span className="ml-auto font-mono text-slate-500">

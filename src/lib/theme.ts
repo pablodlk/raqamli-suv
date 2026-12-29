@@ -1,67 +1,61 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
+/** What the user chose; "auto" follows the device. */
+export type ThemeMode = 'dark' | 'light' | 'auto';
 export type AppTheme = 'dark' | 'light';
 
 const STORAGE_KEY = 'oqava_theme_mode';
 const EVENT_NAME = 'oqava_theme_changed';
+const NEXT_MODE: Record<ThemeMode, ThemeMode> = { dark: 'light', light: 'auto', auto: 'dark' };
+const deviceIsLight = window.matchMedia('(prefers-color-scheme: light)');
 
-export function readStoredTheme(): AppTheme {
+export function readThemeMode(): ThemeMode {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw === 'light' ? 'light' : 'dark';
+    return raw === 'light' || raw === 'auto' ? raw : 'dark';
   } catch {
     return 'dark';
   }
 }
 
-export function applyThemeToDom(theme: AppTheme): void {
+function applyTheme(): void {
+  const mode = readThemeMode();
+  const theme: AppTheme = mode === 'auto' ? (deviceIsLight.matches ? 'light' : 'dark') : mode;
   const root = document.documentElement;
-  if (theme === 'light') {
-    root.classList.add('light-theme');
-    root.classList.remove('dark');
-    root.style.colorScheme = 'light';
-  } else {
-    root.classList.remove('light-theme');
-    root.classList.add('dark');
-    root.style.colorScheme = 'dark';
-  }
+  root.classList.toggle('light-theme', theme === 'light');
+  root.classList.toggle('dark', theme === 'dark');
+  root.style.colorScheme = theme;
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', theme === 'light' ? '#FFFFFF' : '#152134');
 }
 
-export function useTheme(): {
-  theme: AppTheme;
-  toggleTheme: () => void;
-  setTheme: (next: AppTheme) => void;
-} {
-  const [theme, setThemeState] = useState<AppTheme>(() => readStoredTheme());
+/** Call once before the first render, so the page never flashes in the wrong colours. */
+export function initTheme(): void {
+  applyTheme();
+  deviceIsLight.addEventListener('change', applyTheme);
+  window.addEventListener('storage', applyTheme);
+}
 
-  useEffect(() => {
-    applyThemeToDom(theme);
-  }, [theme]);
+function subscribe(listener: () => void): () => void {
+  window.addEventListener(EVENT_NAME, listener);
+  window.addEventListener('storage', listener);
+  return () => {
+    window.removeEventListener(EVENT_NAME, listener);
+    window.removeEventListener('storage', listener);
+  };
+}
 
-  useEffect(() => {
-    const onSync = () => setThemeState(readStoredTheme());
-    window.addEventListener(EVENT_NAME, onSync);
-    window.addEventListener('storage', onSync);
-    return () => {
-      window.removeEventListener(EVENT_NAME, onSync);
-      window.removeEventListener('storage', onSync);
-    };
-  }, []);
-
-  const setTheme = useCallback((next: AppTheme) => {
+export function useThemeMode(): { mode: ThemeMode; cycleMode: () => void } {
+  const mode = useSyncExternalStore(subscribe, readThemeMode);
+  const cycleMode = () => {
     try {
-      localStorage.setItem(STORAGE_KEY, next);
+      localStorage.setItem(STORAGE_KEY, NEXT_MODE[readThemeMode()]);
     } catch {
-      // ignore storage quota errors
+      // Without storage the choice cannot be kept
     }
-    applyThemeToDom(next);
-    setThemeState(next);
+    applyTheme();
     window.dispatchEvent(new Event(EVENT_NAME));
-  }, []);
-
-  const toggleTheme = useCallback(() => {
-    setTheme(readStoredTheme() === 'light' ? 'dark' : 'light');
-  }, [setTheme]);
-
-  return { theme, toggleTheme, setTheme };
+  };
+  return { mode, cycleMode };
 }

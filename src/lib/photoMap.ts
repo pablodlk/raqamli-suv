@@ -1,4 +1,4 @@
-import { distanceToField, formatM3 } from './geo';
+import { distanceToField, formatM3, hasPlace } from './geo';
 import { buildDefaultFieldPolygon } from './crops';
 import type { Farmer, LatLngPoint } from '../types';
 
@@ -30,9 +30,13 @@ function toWorld(p: LatLngPoint, zoom: number): { x: number; y: number } {
   };
 }
 
-export function createPhotoMap(farmer: Farmer, at: LatLngPoint): PhotoMap {
-  const field =
-    farmer.polygonPoints && farmer.polygonPoints.length >= 3
+export type PlacedField = Pick<Farmer, 'id' | 'lat' | 'lng' | 'areaHa' | 'polygonPoints' | 'gateLat' | 'gateLng'>;
+
+export function createPhotoMap(farmer: PlacedField, at: LatLngPoint): PhotoMap {
+  const placed = hasPlace(farmer);
+  const field = !placed
+    ? [at]
+    : farmer.polygonPoints && farmer.polygonPoints.length >= 3
       ? farmer.polygonPoints
       : buildDefaultFieldPolygon(farmer.lat, farmer.lng, farmer.areaHa, farmer.id);
   const gate =
@@ -105,8 +109,8 @@ export function createPhotoMap(farmer: Farmer, at: LatLngPoint): PhotoMap {
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.moveTo(...put(at));
-      ctx.lineTo(...put({ lat: farmer.lat, lng: farmer.lng }));
+      if (placed) ctx.moveTo(...put(at));
+      if (placed) ctx.lineTo(...put({ lat: farmer.lat, lng: farmer.lng }));
       ctx.setLineDash([5, 4]);
       ctx.strokeStyle = '#FFFFFF';
       ctx.stroke();
@@ -130,7 +134,7 @@ export function createPhotoMap(farmer: Farmer, at: LatLngPoint): PhotoMap {
       ctx.fillStyle = '#FFFFFF';
       ctx.font = 'bold 11px sans-serif';
       ctx.fillText(
-        `● Rasm joyi · ${formatM3(distanceToField(at.lat, at.lng, farmer))} m`,
+        placed ? `● Rasm joyi · ${formatM3(distanceToField(at.lat, at.lng, farmer))} m` : '● Rasm joyi',
         left + 7,
         top + SIZE - 6
       );

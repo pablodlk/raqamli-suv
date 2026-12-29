@@ -2,9 +2,11 @@ import { deleteDoc, doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { updateLocalWorkspace } from './localStore';
 import { enqueueServerOp } from './outbox';
+import { addCorrection, decideCorrection } from './corrections';
 import type {
   AuditLog,
   Farmer,
+  FlowCorrection,
   Hydropost,
   Incident,
   IrrigationSchedule,
@@ -17,11 +19,13 @@ import type {
 
 export type SaveCollectionName =
   | 'farmers'
+  | 'hydroposts'
   | 'waterActions'
   | 'photoProofs'
   | 'incidents'
   | 'notifications'
   | 'schedules'
+  | 'corrections'
   | 'auditLogs'
   | 'settings';
 
@@ -30,6 +34,7 @@ export type PatchCollectionName =
   | 'hydroposts'
   | 'incidents'
   | 'schedules'
+  | 'corrections'
   | 'notifications';
 
 /**
@@ -63,6 +68,11 @@ export async function saveDocRecord<T extends Record<string, unknown>>(
             ? prev.farmers.map((f) => (f.id === id ? nextItem : f))
             : [...prev.farmers, nextItem],
         };
+      }
+      if (collectionName === 'corrections') return addCorrection(prev, { ...(payload as unknown as FlowCorrection), id });
+      if (collectionName === 'hydroposts') {
+        const nextItem = { id, ...(payload as unknown as Omit<Hydropost, 'id'>) };
+        return { ...prev, hydroposts: [...prev.hydroposts.filter((h) => h.id !== id), nextItem] };
       }
       if (collectionName === 'waterActions') {
         return {
@@ -143,6 +153,10 @@ export async function patchDocRecord(
           farmers: prev.farmers.map((f) => (f.id === id ? ({ ...f, ...patch } as Farmer) : f)),
         };
       }
+      if (collectionName === 'corrections') {
+        const { status, decidedBy } = patch as { status: 'approved' | 'rejected'; decidedBy: string };
+        return decideCorrection(prev, id, status, decidedBy);
+      }
       if (collectionName === 'hydroposts') {
         return {
           ...prev,
@@ -189,7 +203,7 @@ export async function patchDocRecord(
 
 export async function deleteDocRecord(
   isLocal: boolean,
-  collectionName: 'farmers' | 'schedules',
+  collectionName: 'farmers' | 'schedules' | 'hydroposts',
   id: string
 ): Promise<void> {
   if (isLocal) {
@@ -197,6 +211,9 @@ export async function deleteDocRecord(
     updateLocalWorkspace((prev) => {
       if (collectionName === 'farmers') {
         return { ...prev, farmers: prev.farmers.filter((f) => f.id !== id) };
+      }
+      if (collectionName === 'hydroposts') {
+        return { ...prev, hydroposts: prev.hydroposts.filter((h) => h.id !== id) };
       }
       return { ...prev, schedules: (prev.schedules ?? []).filter((s) => s.id !== id) };
     });

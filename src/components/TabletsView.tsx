@@ -230,7 +230,7 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
       const added = await importRegister(await file.text());
       await loadAccounts();
       setShownPasswords(null);
-      setNotice(t('Qo‘shildi: {staff} ta xodim, {farmers} ta fermer, {logins} ta login.', { ...added }));
+      setNotice(t('Qo‘shildi: {staff} ta xodim, {farmers} ta fermer, {logins} ta login. Xodimi yo‘q {assigned} ta fermer biriktirildi.', { ...added }));
     });
   };
 

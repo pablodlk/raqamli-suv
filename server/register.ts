@@ -81,8 +81,12 @@ interface Lists {
 
 const sameName = (a: unknown, b: string): boolean => String(a).trim().toLowerCase() === b.toLowerCase();
 
-/** Adds the missing staff and farmers. What is already there keeps its fields, readings and people. */
-export function mergeRegister(ws: Lists, register: Register, now: string): Lists & { uidOf: Map<string, string>; addedStaff: number; addedFarmers: number } {
+/** Adds the missing staff and farmers, and names the staff of farmers who have nobody. All else that is already there stays. */
+export function mergeRegister(
+  ws: Lists,
+  register: Register,
+  now: string
+): Lists & { uidOf: Map<string, string>; addedStaff: number; addedFarmers: number; assigned: number } {
   const operators = [...ws.operators];
   const uidOf = new Map<string, string>();
   for (const s of register.staff) {
@@ -107,11 +111,28 @@ export function mergeRegister(ws: Lists, register: Register, now: string): Lists
     return op ? { uid: String(op.uid), name: String(op.displayName), tabletId: String(op.tabletId ?? '') } : { uid: '', name: '', tabletId: '' };
   };
 
+  const staffFields = (ids: string[]) => {
+    const [first, second] = [person(ids[0]), person(ids[1])];
+    return {
+      assignedOperatorUid: first.uid,
+      assignedOperatorName: first.name,
+      assignedTabletId: first.tabletId,
+      ...(second.uid ? { secondOperatorUid: second.uid, secondOperatorName: second.name } : {}),
+    };
+  };
+
+  const listed = new Map(register.farmers.map((f) => [f.id, f]));
+  let assigned = 0;
+  const known = ws.farmers.map((f) => {
+    const staff = listed.get(f.id)?.staff ?? [];
+    if (f.assignedOperatorUid || f.secondOperatorUid || staff.length === 0) return f;
+    assigned += 1;
+    return { ...f, ...staffFields(staff), updatedAt: now };
+  });
   const farmerIds = new Set(ws.farmers.map((f) => f.id));
   const added = register.farmers
     .filter((f) => !farmerIds.has(f.id))
     .map((f): Rec => {
-      const [first, second] = [person(f.staff[0]), person(f.staff[1])];
       return {
         id: f.id,
         name: f.name,
@@ -120,10 +141,7 @@ export function mergeRegister(ws: Lists, register: Register, now: string): Lists
         massif: '',
         areaHa: 0,
         cropType: '',
-        assignedOperatorUid: first.uid,
-        assignedOperatorName: first.name,
-        assignedTabletId: first.tabletId,
-        ...(second.uid ? { secondOperatorUid: second.uid, secondOperatorName: second.name } : {}),
+        ...staffFields(f.staff),
         seasonalLimitM3: 0,
         usedM3: 0,
         todayUsedM3: 0,
@@ -149,11 +167,12 @@ export function mergeRegister(ws: Lists, register: Register, now: string): Lists
   });
 
   return {
-    farmers: [...ws.farmers, ...added],
+    farmers: [...known, ...added],
     operators,
     hydroposts,
     uidOf,
     addedStaff: operators.length - ws.operators.length,
     addedFarmers: added.length,
+    assigned,
   };
 }

@@ -1221,7 +1221,7 @@ export const RU = {
   'Planshetda qo‘shdi': 'Добавил с планшета',
   'Ro‘yxatni yuklash': 'Загрузить список',
   '«{file}» faylidagi xodim va fermerlar qo‘shiladi, bor ma’lumotlar o‘zgarmaydi. Davom etasizmi?': 'Сотрудники и фермеры из файла «{file}» будут добавлены, имеющиеся данные не изменятся. Продолжить?',
-  'Qo‘shildi: {staff} ta xodim, {farmers} ta fermer, {logins} ta login.': 'Добавлено: сотрудников {staff}, фермеров {farmers}, логинов {logins}.',
+  'Qo‘shildi: {staff} ta xodim, {farmers} ta fermer, {logins} ta login. Xodimi yo‘q {assigned} ta fermer biriktirildi.': 'Добавлено: сотрудников {staff}, фермеров {farmers}, логинов {logins}. Закреплено фермеров без сотрудника: {assigned}.',
   'Bu ro‘yxat fayli emas yoki u buzilgan. Hech narsa o‘zgartirilmadi.': 'Это не файл списка или он повреждён. Ничего не изменено.',
   'Ilovani planshet ekraniga o‘rnatish': 'Установить приложение на экран планшета',
   'iPad / iPhone ekraniga qo‘shish': 'Добавить на экран iPad / iPhone',

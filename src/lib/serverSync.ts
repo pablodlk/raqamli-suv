@@ -315,6 +315,8 @@ export interface RegisterResult {
   staff: number;
   farmers: number;
   logins: number;
+  /** Farmers who were there already, but without staff. */
+  assigned: number;
 }
 
 /** Adds the staff and farmers of a register file; whatever is on the server already stays. */

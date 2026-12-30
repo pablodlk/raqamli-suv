@@ -1510,7 +1510,7 @@ async function start() {
       return;
     }
     writeServerBackup(`before-register-${backupStamp()}`);
-    const { uidOf, addedStaff, addedFarmers, ...lists } = mergeRegister(workspaceCache, register, new Date().toISOString());
+    const { uidOf, addedStaff, addedFarmers, assigned, ...lists } = mergeRegister(workspaceCache, register, new Date().toISOString());
     saveWorkspace({ ...workspaceCache, ...lists });
     syncCanalLog();
     let logins = 0;
@@ -1532,8 +1532,8 @@ async function start() {
     }
     logins += addMissingAccounts();
     const session = getRequestSession(req);
-    if (session) recordAudit(session, 'RO‘YXAT_YUKLANDI', 'all', `${addedStaff} ta xodim, ${addedFarmers} ta fermer, ${logins} ta login`);
-    res.json({ staff: addedStaff, farmers: addedFarmers, logins });
+    if (session) recordAudit(session, 'RO‘YXAT_YUKLANDI', 'all', `${addedStaff} ta xodim, ${addedFarmers} ta fermer, ${logins} ta login, ${assigned} ta fermer biriktirildi`);
+    res.json({ staff: addedStaff, farmers: addedFarmers, logins, assigned });
   });
 
   app.post('/api/accounts/bulk', adminOnly, (req: Request, res: Response) => {

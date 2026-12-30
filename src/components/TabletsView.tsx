@@ -112,8 +112,6 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
   const [resetTarget, setResetTarget] = useState<ManagedAccount | null>(null);
   const [newLogin, setNewLogin] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  /** The server has a disk, so logins and data outlive a restart. */
-  const [permanent, setPermanent] = useState(true);
 
   /** Passwords by account id while they are shown; empty most of the time, as others may see the screen. */
   const [shownPasswords, setShownPasswords] = useState<Map<string, string | null> | null>(null);
@@ -125,7 +123,6 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
     try {
       const res = await fetchManagedAccounts();
       setAccounts(res.accounts);
-      setPermanent(res.permanent);
     } catch (err) {
       setNotice(tData(err instanceof Error ? err.message : 'Xatolik yuz berdi.'));
     }
@@ -498,11 +495,6 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
       </SectionHead>
 
       {notice && <Notice text={notice} onClose={() => setNotice(null)} />}
-      {isAdmin && !permanent && (
-        <div role="alert" className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-sm text-rose-400">
-          {t('Diqqat: serverga doimiy disk ulanmagan. Keyingi deployda barcha ma’lumot, login va parollar o‘chadi. Render’da /var/data diskini ulang va DATA_DIR=/var/data qiling.')}
-        </div>
-      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard

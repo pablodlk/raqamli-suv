@@ -1234,5 +1234,4 @@ export const RU = {
   'Kanal boshliqlarining login va parollari': 'Логины и пароли начальников каналов',
   'Login kamida 3 belgi bo‘lsin va unda "@" bo‘lmasin.': 'Логин: не менее 3 знаков и без «@».',
   'Login va parollarni olish uchun administrator logini bilan kiring.': 'Чтобы получить логины и пароли, войдите под логином администратора.',
-  'Diqqat: serverga doimiy disk ulanmagan. Keyingi deployda barcha ma’lumot, login va parollar o‘chadi. Render’da /var/data diskini ulang va DATA_DIR=/var/data qiling.': 'Внимание: к серверу не подключён постоянный диск. При следующем деплое все данные, логины и пароли будут удалены. Подключите в Render диск /var/data и задайте DATA_DIR=/var/data.',
 } as const;

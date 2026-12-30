@@ -10,18 +10,26 @@ const heads = () => ['№', t('Xodim'), t('Telefon'), t('Xodim logini'), t('Xodi
 const table = (rows: AccountCredential[]) =>
   rows.map((r, i) => [String(i + 1), tName(r.displayName), r.phone, r.login, r.password ?? t('yangilash kerak'), r.tabletId]);
 
-const excel = (rows: AccountCredential[]): JSZip =>
-  styledWorkbook([
-    {
-      name: t('Xodimlar'),
-      title: title(),
+/** Heads of canals on their own, then everybody else. */
+const groups = (rows: AccountCredential[], chiefs: Set<string>) =>
+  [
+    { name: t('Kanal boshliqlari'), rows: rows.filter((r) => chiefs.has(r.id)) },
+    { name: t('Xodimlar'), rows: rows.filter((r) => !chiefs.has(r.id)) },
+  ].filter((g) => g.rows.length > 0);
+type Group = ReturnType<typeof groups>[number];
+
+const excel = (list: Group[]): JSZip =>
+  styledWorkbook(
+    list.map(({ name, rows }) => ({
+      name,
+      title: `${title()} · ${name}`,
       note: note(),
       columns: heads().map((head, i) => ({ head, width: [6, 30, 16, 24, 18, 18][i], kind: (['center', 'text', 'center', 'code', 'code', 'center'] as const)[i] })),
       rows: table(rows),
-    },
-  ]);
+    }))
+  );
 
-function word(rows: AccountCredential[]): JSZip {
+function word(list: Group[]): JSZip {
   const zip = new JSZip();
   const widths = [600, 3000, 1650, 2100, 1500, 1600];
   const run = (text: string, size: number, color: string, bold = false, font = 'Calibri') =>
@@ -32,11 +40,11 @@ function word(rows: AccountCredential[]): JSZip {
   const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((s) => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>`).join('');
   zip.file('[Content_Types].xml', contentTypes('<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'));
   zip.file('_rels/.rels', rootRel('word/document.xml'));
-  zip.file('word/document.xml', `${XML}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:spacing w:after="40"/></w:pPr>${run(title(), 32, '0F172A', true)}</w:p><w:p><w:pPr><w:spacing w:after="160"/></w:pPr>${run(note(), 19, '64748B')}</w:p><w:tbl><w:tblPr><w:tblW w:w="${widths.reduce((a, b) => a + b)}" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${row('<w:tblHeader/>', heads().map((h, k) => cell(k, '0369A1', run(h, 21, 'FFFFFF', true))).join(''))}${table(rows)
+  zip.file('word/document.xml', `${XML}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:spacing w:after="40"/></w:pPr>${run(title(), 32, '0F172A', true)}</w:p><w:p><w:pPr><w:spacing w:after="160"/></w:pPr>${run(note(), 19, '64748B')}</w:p>${list.map(({ name, rows }) => `<w:p><w:pPr><w:keepNext/><w:spacing w:before="160" w:after="80"/></w:pPr>${run(name, 26, '0369A1', true)}</w:p><w:tbl><w:tblPr><w:tblW w:w="${widths.reduce((a, b) => a + b)}" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${row('<w:tblHeader/>', heads().map((h, k) => cell(k, '0369A1', run(h, 21, 'FFFFFF', true))).join(''))}${table(rows)
     .map((r, i) => row('', r.map((c, k) => cell(k, i % 2 ? 'F0F7FC' : 'FFFFFF', k === 3 || k === 4 ? run(c, 22, '0F172A', true, 'Consolas') : run(c, 22, '0F172A'))).join('')))
-    .join('')}</w:tbl><w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="400" w:footer="400" w:gutter="0"/></w:sectPr></w:body></w:document>`);
+    .join('')}</w:tbl>`).join('')}<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="400" w:footer="400" w:gutter="0"/></w:sectPr></w:body></w:document>`);
   return zip;
 }
 
-export const downloadCredentials = (kind: 'excel' | 'word', rows: AccountCredential[]): Promise<void> =>
-  downloadOffice(kind === 'excel' ? excel(rows) : word(rows), 'xodimlar-login-parol', kind === 'excel' ? 'xlsx' : 'docx');
+export const downloadCredentials = (kind: 'excel' | 'word', rows: AccountCredential[], chiefs: Set<string>): Promise<void> =>
+  downloadOffice(kind === 'excel' ? excel(groups(rows, chiefs)) : word(groups(rows, chiefs)), 'xodimlar-login-parol', kind === 'excel' ? 'xlsx' : 'docx');

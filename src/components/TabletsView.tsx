@@ -4,6 +4,7 @@ import {
   BatteryFull,
   BatteryWarning,
   Camera,
+  Dices,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -39,6 +40,9 @@ import {
 import type { ManagedAccount, UserProfile, UserRole } from '../types';
 import type { WorkspaceData } from '../hooks/useWorkspaceData';
 import { useAuth } from './AuthProvider';
+import { canalRanges } from '../lib/canals';
+import { newPassword as randomPassword } from '../lib/password';
+import { currentChiefs } from './CanalChiefsCard';
 import {
   Avatar,
   Badge,
@@ -56,6 +60,28 @@ import {
 } from './ui';
 
 const ROLE: Record<UserRole, TextKey> = { admin: 'Administrator', dispatcher: 'Dispetcher', operator: 'Dala xodimi' };
+
+/** Shown while it is typed: the administrator has to pass it on. */
+function PasswordInput({ value, onChange, required = false }: { value: string; onChange: (v: string) => void; required?: boolean }) {
+  return (
+    <span className="flex gap-2">
+      <input
+        required={required}
+        minLength={6}
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        aria-label={t('Parol (kamida 6 belgi)')}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={`${FIELD} font-mono min-w-0`}
+      />
+      <button type="button" onClick={() => onChange(randomPassword())} className={BTN} title={t('Tasodifiy parol')} aria-label={t('Tasodifiy parol')}>
+        <Dices className="w-4 h-4 text-sky-400" />
+      </button>
+    </span>
+  );
+}
 
 interface TabletsViewProps {
   data: WorkspaceData;
@@ -84,7 +110,10 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
   const [accError, setAccError] = useState<string | null>(null);
   const [accSaving, setAccSaving] = useState(false);
   const [resetTarget, setResetTarget] = useState<ManagedAccount | null>(null);
+  const [newLogin, setNewLogin] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  /** The server has a disk, so logins and data outlive a restart. */
+  const [permanent, setPermanent] = useState(true);
 
   /** Passwords by account id while they are shown; empty most of the time, as others may see the screen. */
   const [shownPasswords, setShownPasswords] = useState<Map<string, string | null> | null>(null);
@@ -93,15 +122,25 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
 
   const loadAccounts = useCallback(async () => {
     if (!isLocalSession || !isDispatcherOrAdmin) return;
-    const rows = await fetchManagedAccounts();
-    setAccounts(rows);
+    try {
+      const res = await fetchManagedAccounts();
+      setAccounts(res.accounts);
+      setPermanent(res.permanent);
+    } catch (err) {
+      setNotice(tData(err instanceof Error ? err.message : 'Xatolik yuz berdi.'));
+    }
   }, [isLocalSession, isDispatcherOrAdmin]);
 
   useEffect(() => {
     void loadAccounts();
   }, [loadAccounts]);
 
-  const staff = data.operators.filter((o) => o.role === 'operator');
+  const chiefs = new Map(currentChiefs(data).map((c) => [c.uid, canalRanges(c.canals.map((h) => h.canalNo!))]));
+  for (const o of data.operators) if (o.uid.startsWith('kanal_boshligi_') && !chiefs.has(o.uid)) chiefs.set(o.uid, '');
+  // Heads of canals come first
+  const staff = data.operators
+    .filter((o) => o.role === 'operator')
+    .sort((a, b) => Number(chiefs.has(b.uid)) - Number(chiefs.has(a.uid)));
   const tablets = staff.filter((o) => o.tabletId);
   const noLogin = staff.filter((o) => !o.tabletId);
   // Same order as the cards above and the downloaded list
@@ -211,7 +250,17 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
       setBusy(false);
     }
   };
-  const saveFile = (kind: 'excel' | 'word') => run(async () => downloadCredentials(kind, await fetchCredentials()));
+  const saveFile = (kind: 'excel' | 'word') =>
+    run(async () => {
+      if (!isLocalSession) throw new Error('Login va parollarni olish uchun administrator logini bilan kiring.');
+      let rows = await fetchCredentials();
+      if (rows.length === 0 && (await createMissingAccounts()) > 0) {
+        rows = await fetchCredentials();
+        await loadAccounts();
+      }
+      if (rows.length === 0) throw new Error('Qo‘shimcha hisob hali yaratilmagan.');
+      await downloadCredentials(kind, rows, new Set(chiefs.keys()));
+    });
   const togglePasswords = () =>
     run(async () => setShownPasswords(shownPasswords ? null : new Map((await fetchCredentials()).map((c) => [c.id, c.password]))));
   const createForAll = () => {
@@ -289,14 +338,15 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
 
   const handleResetPassword = async (e: FormEvent) => {
     e.preventDefault();
-    if (!resetTarget || newPassword.length < 6) return;
-    const res = await updateManagedAccount(resetTarget.id, { password: newPassword });
+    if (!resetTarget) return;
+    const res = await updateManagedAccount(resetTarget.id, { login: newLogin.trim(), ...(newPassword ? { password: newPassword } : {}) });
     if (res.error) {
       setAccError(tData(res.error));
       return;
     }
-    setShownPasswords(null);
-    setNotice(t('Parol yangilandi: {name}', { name: tName(resetTarget.displayName) }));
+    if (shownPasswords && newPassword) setShownPasswords(new Map(shownPasswords).set(resetTarget.id, newPassword));
+    setNotice(t('Login va parol saqlandi: {name}', { name: `${tName(resetTarget.displayName)} (${newLogin.trim()})` }));
+    await loadAccounts();
     setResetTarget(null);
     setNewPassword('');
     setAccError(null);
@@ -322,27 +372,101 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
     <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-sm text-rose-400">{accError}</div>
   );
 
+  const accountsTable = (list: ManagedAccount[]) => (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="text-xs text-slate-400 border-b border-line text-left">
+            <th className={TH}>{t('Xodim')}</th>
+            <th className={TH}>{t('Login')}</th>
+            <th className={TH}>{t('Parol')}</th>
+            <th className={TH}>{t('Planshet va hudud')}</th>
+            <th className={TH}>{t('Vazifasi')}</th>
+            <th className={TH}>{t('Holati')}</th>
+            <th className={TH} />
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line">
+          {list.map((acc) => (
+            <tr key={acc.id} className="hover:bg-elevated/50">
+              <td className="py-3 px-4 font-medium text-slate-100">{tName(acc.displayName)}</td>
+              <td className="py-3 px-4 text-sky-400">{acc.login}</td>
+              <td className="py-3 px-4 tabular-nums text-slate-100">
+                {shownPasswords ? (shownPasswords.get(acc.id) ?? t('yangilash kerak')) : '••••••••'}
+              </td>
+              <td className="py-3 px-4 text-xs text-slate-300">
+                #{acc.tabletId} · {tData(acc.assignedMassif)}
+              </td>
+              <td className="py-3 px-4 text-xs text-slate-300">{t(ROLE[acc.role])}</td>
+              <td className="py-3 px-4">
+                <Badge tone={acc.disabled ? 'rose' : 'emerald'}>{acc.disabled ? t('Bloklangan') : t('Faol')}</Badge>
+              </td>
+              <td className="py-3 px-4 whitespace-nowrap">
+                <div className="flex justify-end gap-2">
+                  {acc.deviceBound && (
+                    <button type="button" onClick={() => void resetDevice(acc)} className={BTN}>
+                      {t('Qurilmani uzish')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetTarget(acc);
+                      setNewLogin(acc.login);
+                setNewPassword('');
+                      setAccError(null);
+                    }}
+                    className={BTN}
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-sky-400" />
+                    {t('Login va parol')}
+                  </button>
+                  <button type="button" onClick={() => void toggleAccountDisabled(acc)} className={BTN}>
+                    {acc.disabled ? (
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <ShieldBan className="w-3.5 h-3.5 text-amber-400" />
+                    )}
+                    {acc.disabled ? t('Yoqish') : t('Bloklash')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteAccount(acc)}
+                    className={BTN}
+                    aria-label={t('O‘chirish')}
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                  </button>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
   return (
     <div className="max-w-[1840px] mx-auto space-y-5">
       <SectionHead
         title={t('Xodimlar')}
         note={t('Biriktirilgan fermerlar, planshetlar holati va kunlik ish')}
       >
+        {isAdmin && (
+          <>
+            <span className="text-xs text-slate-400">{t('Login va parollar')}:</span>
+            <button type="button" disabled={busy} onClick={() => void saveFile('excel')} className={BTN}>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+              Excel
+            </button>
+            <button type="button" disabled={busy} onClick={() => void saveFile('word')} className={BTN}>
+              <FileText className="w-3.5 h-3.5 text-sky-400" />
+              Word
+            </button>
+          </>
+        )}
         {isAdmin && isLocalSession && (
           <>
-            {accounts.length > 0 && (
-              <>
-                <span className="text-xs text-slate-400">{t('Login va parollar')}:</span>
-                <button type="button" disabled={busy} onClick={() => void saveFile('excel')} className={BTN}>
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                  Excel
-                </button>
-                <button type="button" disabled={busy} onClick={() => void saveFile('word')} className={BTN}>
-                  <FileText className="w-3.5 h-3.5 text-sky-400" />
-                  Word
-                </button>
-              </>
-            )}
             {noLogin.length > 0 && (
               <button type="button" disabled={busy} onClick={createForAll} className={BTN}>
                 <KeyRound className="w-3.5 h-3.5 text-sky-400" />
@@ -374,6 +498,11 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
       </SectionHead>
 
       {notice && <Notice text={notice} onClose={() => setNotice(null)} />}
+      {isAdmin && !permanent && (
+        <div role="alert" className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-sm text-rose-400">
+          {t('Diqqat: serverga doimiy disk ulanmagan. Keyingi deployda barcha ma’lumot, login va parollar o‘chadi. Render’da /var/data diskini ulang va DATA_DIR=/var/data qiling.')}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard
@@ -445,6 +574,11 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
                   <Avatar name={op.displayName} />
                   <div className="min-w-0">
                     <div className="font-semibold text-slate-100 truncate">{tName(op.displayName)}</div>
+                    {chiefs.has(op.uid) && (
+                      <div className="text-xs text-sky-400">
+                        {t('Kanal boshlig‘i')}{chiefs.get(op.uid) && ` · ${t('Kanallar')}: ${chiefs.get(op.uid)}`}
+                      </div>
+                    )}
                     {op.phone ? (
                       <a href={`tel:+998${op.phone.replace(/\D/g, '')}`} className="text-xs text-sky-400 tabular-nums inline-flex items-center gap-1 hover:underline">
                         <Phone className="w-3 h-3" />
@@ -611,12 +745,28 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
         </div>
       )}
 
+      {isAdmin && isLocalSession && accounts.some((a) => chiefs.has(a.uid)) && (
+        <div className={`${CARD} overflow-hidden`}>
+          <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">{t('Kanal boshliqlarining login va parollari')}</h3>
+              <p className="text-xs text-slate-400">{t('Kanallarni ular o‘z planshetidan ochadi va yopadi')}</p>
+            </div>
+            <button type="button" disabled={busy} onClick={() => void togglePasswords()} className={BTN}>
+              {shownPasswords ? <EyeOff className="w-3.5 h-3.5 text-sky-400" /> : <Eye className="w-3.5 h-3.5 text-sky-400" />}
+              {shownPasswords ? t('Parollarni yashirish') : t('Parollarni ko‘rsatish')}
+            </button>
+          </div>
+          {accountsTable(sortedAccounts.filter((a) => chiefs.has(a.uid)))}
+        </div>
+      )}
+
       {isAdmin && isLocalSession && (
         <div className={`${CARD} overflow-hidden`}>
           <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
             <div>
             <h3 className="text-sm font-semibold text-slate-100">
-              {t('Xodimlarning login va parollari')} <span className="text-slate-400">({accounts.length})</span>
+              {t('Xodimlarning login va parollari')} <span className="text-slate-400">({accounts.filter((a) => !chiefs.has(a.uid)).length})</span>
             </h3>
             <p className="text-xs text-slate-400">{t('Har bir xodim o‘z logini bilan kiradi')}</p>
             </div>
@@ -630,76 +780,7 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
           {accounts.length === 0 ? (
             <div className="p-6 text-center text-sm text-slate-400">{t('Qo‘shimcha hisob hali yaratilmagan.')}</div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="text-xs text-slate-400 border-b border-line text-left">
-                    <th className={TH}>{t('Xodim')}</th>
-                    <th className={TH}>{t('Login')}</th>
-                    <th className={TH}>{t('Parol')}</th>
-                    <th className={TH}>{t('Planshet va hudud')}</th>
-                    <th className={TH}>{t('Vazifasi')}</th>
-                    <th className={TH}>{t('Holati')}</th>
-                    <th className={TH} />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {sortedAccounts.map((acc) => (
-                    <tr key={acc.id} className="hover:bg-elevated/50">
-                      <td className="py-3 px-4 font-medium text-slate-100">{tName(acc.displayName)}</td>
-                      <td className="py-3 px-4 text-sky-400">{acc.login}</td>
-                      <td className="py-3 px-4 tabular-nums text-slate-100">
-                        {shownPasswords ? (shownPasswords.get(acc.id) ?? t('yangilash kerak')) : '••••••••'}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-300">
-                        #{acc.tabletId} · {tData(acc.assignedMassif)}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-300">{t(ROLE[acc.role])}</td>
-                      <td className="py-3 px-4">
-                        <Badge tone={acc.disabled ? 'rose' : 'emerald'}>{acc.disabled ? t('Bloklangan') : t('Faol')}</Badge>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="flex justify-end gap-2">
-                          {acc.deviceBound && (
-                            <button type="button" onClick={() => void resetDevice(acc)} className={BTN}>
-                              {t('Qurilmani uzish')}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetTarget(acc);
-                              setNewPassword('');
-                              setAccError(null);
-                            }}
-                            className={BTN}
-                          >
-                            <KeyRound className="w-3.5 h-3.5 text-sky-400" />
-                            {t('Parol')}
-                          </button>
-                          <button type="button" onClick={() => void toggleAccountDisabled(acc)} className={BTN}>
-                            {acc.disabled ? (
-                              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                            ) : (
-                              <ShieldBan className="w-3.5 h-3.5 text-amber-400" />
-                            )}
-                            {acc.disabled ? t('Yoqish') : t('Bloklash')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteAccount(acc)}
-                            className={BTN}
-                            aria-label={t('O‘chirish')}
-                          >
-                            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            accountsTable(sortedAccounts.filter((a) => !chiefs.has(a.uid)))
           )}
         </div>
       )}
@@ -784,15 +865,7 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
               </label>
               <label className="block space-y-1">
                 <span>{t('Parol (kamida 6 belgi)')}</span>
-                <input
-                  required
-                  minLength={6}
-                  type="password"
-                  autoComplete="new-password"
-                  value={accPassword}
-                  onChange={(e) => setAccPassword(e.target.value)}
-                  className={FIELD}
-                />
+                <PasswordInput required value={accPassword} onChange={setAccPassword} />
               </label>
               <label className="block space-y-1">
                 <span>{t('Planshet raqami')}</span>
@@ -830,22 +903,19 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
       )}
 
       {resetTarget && (
-        <Modal title={t('Yangi parol')} note={tName(resetTarget.displayName)} onClose={() => setResetTarget(null)}>
+        <Modal title={t('Login va parol')} note={tName(resetTarget.displayName)} onClose={() => setResetTarget(null)}>
           <form onSubmit={handleResetPassword} className="space-y-3">
             {formError}
-            <input
-              required
-              minLength={6}
-              type="password"
-              autoComplete="new-password"
-              aria-label={t('Parol (kamida 6 belgi)')}
-              placeholder={t('Parol (kamida 6 belgi)')}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className={FIELD}
-            />
+            <label className="block space-y-1 text-xs text-slate-400">
+              <span>{t('Login')}</span>
+              <input required minLength={3} maxLength={60} autoComplete="off" autoCapitalize="none" spellCheck={false} value={newLogin} onChange={(e) => setNewLogin(e.target.value)} className={FIELD} />
+            </label>
+            <label className="block space-y-1 text-xs text-slate-400">
+              <span>{t('Yangi parol (bo‘sh qolsa, eskisi turadi)')}</span>
+              <PasswordInput value={newPassword} onChange={setNewPassword} />
+            </label>
             <button type="submit" className={`${BTN_PRIMARY} w-full`}>
-              {t('Parolni yangilash')}
+              {t('Saqlash')}
             </button>
           </form>
         </Modal>

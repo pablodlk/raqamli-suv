@@ -22,9 +22,10 @@ import {
   type CorrectionLists,
   type CorrectionRequest,
 } from './src/lib/corrections.ts';
-import { createPasswordVault, newLogin, newPassword } from './server/credentials.ts';
+import { createPasswordVault, newLogin } from './server/credentials.ts';
+import { newPassword } from './src/lib/password.ts';
 import { mergeRegister, parseRegister } from './server/register.ts';
-import { BUILT_IN_REGISTER, BUILT_IN_REGISTER_VERSION } from './server/registerData.ts';
+import { BUILT_IN_REGISTER_VERSION, builtInRegister, chiefByUid } from './server/registerData.ts';
 import { BACKUP_FORMAT, backupStamp, parseBackup, withoutSamples } from './server/backup.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -595,10 +596,10 @@ const loginTaken = (login: string): boolean =>
     (x) => x.toLowerCase() === login.toLowerCase()
   );
 
-/** One login and password for everybody of the staff list who has none. */
+/** One login and password for everybody of the staff list who has none, also when only the logins were lost. */
 function addMissingAccounts(): number {
   const waiting = (workspaceCache?.operators ?? []).filter(
-    (o) => o.role === 'operator' && !o.tabletId && !accountsCache.some((a) => a.uid === o.uid)
+    (o) => o.role === 'operator' && (!o.tabletId || o.registered) && !accountsCache.some((a) => a.uid === o.uid)
   );
   const names = (workspaceCache?.operators ?? []).map((o) => ({ uid: o.uid, name: String(o.displayName) }));
   let no = 1;
@@ -606,13 +607,14 @@ function addMissingAccounts(): number {
     const used = new Set((workspaceCache?.operators ?? []).map((o) => String(o.tabletId ?? '').toLowerCase()));
     while (used.has(`planshet-${String(no).padStart(2, '0')}`)) no += 1;
     const others = names.filter((n) => n.uid !== member.uid).map((n) => n.name);
+    const chief = chiefByUid.get(String(member.uid));
     addAccount(
       {
-        login: newLogin(String(member.displayName), others, loginTaken),
+        login: chief && !loginTaken(chief.login) ? chief.login : newLogin(String(member.displayName), others, loginTaken),
         password: newPassword(),
         displayName: String(member.displayName),
         role: 'operator',
-        tabletId: `Planshet-${String(no).padStart(2, '0')}`,
+        tabletId: String(member.tabletId || chief?.tabletId || `Planshet-${String(no).padStart(2, '0')}`),
         assignedMassif: String(member.assignedMassif ?? ''),
       },
       member
@@ -621,16 +623,34 @@ function addMissingAccounts(): number {
   return waiting.length;
 }
 
+/** The first logins had passwords of eight digits; everybody in the field gets a stronger one instead. */
+function renewPasswords(): number {
+  const now = new Date().toISOString();
+  let renewed = 0;
+  accountsCache = accountsCache.map((a) => {
+    if (a.role !== 'operator') return a;
+    renewed += 1;
+    const password = newPassword();
+    return { ...a, passwordHash: hashPassword(password), passwordSealed: vault.seal(password), updatedAt: now };
+  });
+  if (renewed > 0) saveAccounts();
+  return renewed;
+}
+
 /** Adds the staff and farmers written in the code, once per version, so that whoever is deleted later stays deleted. */
 function applyBuiltInRegister(): void {
-  if (!workspaceCache || Number(workspaceCache.settings?.registerVersion) >= BUILT_IN_REGISTER_VERSION) return;
+  if (!workspaceCache) return;
+  const since = Number(workspaceCache.settings?.registerVersion) || 0;
+  if (since >= BUILT_IN_REGISTER_VERSION) return;
   writeServerBackup(`before-register-${backupStamp()}`);
-  const { uidOf: _uidOf, addedStaff, addedFarmers, assigned, ...lists } = mergeRegister(workspaceCache, BUILT_IN_REGISTER, new Date().toISOString());
+  const { uidOf: _uidOf, addedStaff, addedFarmers, assigned, ...lists } = mergeRegister(workspaceCache, builtInRegister(since), new Date().toISOString());
   saveWorkspace({ ...workspaceCache, ...lists });
-  const logins = addedStaff > 0 ? addMissingAccounts() : 0;
+  syncCanalLog();
+  const renewed = renewPasswords();
+  const logins = addMissingAccounts();
   // Marked last: if the server stops halfway, the next start finishes the work
   saveWorkspace({ ...workspaceCache, settings: { ...workspaceCache.settings, registerVersion: BUILT_IN_REGISTER_VERSION } });
-  console.log(`Built-in register: ${addedStaff} staff, ${addedFarmers} farmers, ${logins} logins added, ${assigned} farmers assigned.`);
+  console.log(`Built-in register: ${addedStaff} staff, ${addedFarmers} farmers, ${logins} logins added, ${renewed} passwords renewed, ${assigned} farmers assigned.`);
 }
 
 function recordAudit(session: { uid: string; displayName: string }, action: string, target: string, summary: string): void {
@@ -778,6 +798,17 @@ async function getWeather(): Promise<unknown[]> {
   return days;
 }
 
+/** False on Render without a disk: there everything is erased by the next deploy. */
+function isStoragePermanent(): boolean {
+  if (!process.env.RENDER) return true;
+  try {
+    const { dev } = fs.statSync(DATA_DIR);
+    return dev !== fs.statSync('/').dev && dev !== fs.statSync(ROOT_DIR).dev;
+  } catch {
+    return false;
+  }
+}
+
 async function start() {
   applyBuiltInRegister();
 
@@ -920,7 +951,9 @@ async function start() {
           (a) =>
             !a.disabled &&
             safeEqualText(normalizedLogin, a.login.toLowerCase()) &&
-            verifyPassword(password, a.passwordHash)
+            // Copied from the list, a password often brings a space along
+            (verifyPassword(password, a.passwordHash) ||
+              (password !== password.trim() && verifyPassword(password.trim(), a.passwordHash)))
         )
       : undefined;
 
@@ -1512,7 +1545,7 @@ async function start() {
       res.status(403).json({ error: 'Ruxsat yo‘q.' });
       return;
     }
-    res.json({ accounts: accountsCache.map(publicAccount) });
+    res.json({ accounts: accountsCache.map(publicAccount), permanent: isStoragePermanent() });
   });
 
   /** Adds the staff and farmers of a register file, with a login for everybody. */
@@ -1642,6 +1675,7 @@ async function start() {
       return;
     }
     const body = req.body as {
+      login?: unknown;
       password?: unknown;
       disabled?: unknown;
       displayName?: unknown;
@@ -1650,8 +1684,24 @@ async function start() {
       resetDevice?: unknown;
     };
     const prev = accountsCache[idx];
+    const login = typeof body.login === 'string' ? body.login.trim() : prev.login;
+    if (login !== prev.login) {
+      if (login.length < 3 || login.length > 60 || login.includes('@')) {
+        res.status(400).json({ error: 'Login kamida 3 belgi bo‘lsin va unda "@" bo‘lmasin.' });
+        return;
+      }
+      if (login.toLowerCase() !== prev.login.toLowerCase() && loginTaken(login)) {
+        res.status(409).json({ error: 'Bu login allaqachon band.' });
+        return;
+      }
+    }
+    if (typeof body.password === 'string' && body.password.length < 6) {
+      res.status(400).json({ error: 'Parol kamida 6 ta belgidan iborat bo‘lishi kerak.' });
+      return;
+    }
     const updated: StoredAccount = {
       ...prev,
+      login,
       displayName:
         typeof body.displayName === 'string' && body.displayName.trim()
           ? body.displayName.trim().slice(0, 80)

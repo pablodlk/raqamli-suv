@@ -35,9 +35,6 @@ export function createPasswordVault(keyFile: string) {
   };
 }
 
-/** Eight digits: quick to type on a tablet; the login screen limits the number of attempts. */
-export const newPassword = (): string => String(crypto.randomInt(10_000_000, 100_000_000));
-
 /** "Xakimov Obodbek" → "xakimov"; with the first name too when the family name is shared. */
 export function newLogin(name: string, others: string[], taken: (login: string) => boolean): string {
   const words = (s: string) => (s.toLowerCase().replace(/[^a-z\s]/g, '').match(/[a-z]{3,}/g) ?? ['xodim']);

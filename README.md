@@ -30,7 +30,7 @@ Fermer botga `/start` yuborsa, bot uning Chat ID raqamini aytadi; dispetcher uni
 
 **Xodimlar → Ro‘yxatni yuklash** tugmasi tayyorlangan ro‘yxat faylidan xodim, fermer va kanal boshliqlarini qo‘shadi hamda
 hammaga login ochadi. Qayta yuklansa, faqat yetishmaganlari qo‘shiladi. Login va parollar shu yerdan Excel yoki Word faylda olinadi.
-Tumanning xodimlari va ularga biriktirilgan fermerlar `server/registerData.ts` da ham yozilgan: server ularni o‘zi qo‘shadi
+Tumanning xodimlari, kanal boshliqlari va ularga biriktirilgan fermerlar `server/registerData.ts` da ham yozilgan: server ularni o‘zi qo‘shadi
 (har versiyada bir marta, keyin o‘chirilgani qaytmaydi). Ro‘yxatni o‘zgartirsangiz, `BUILT_IN_REGISTER_VERSION` ni bittaga oshiring.
 Ro‘yxat faylida shaxsiy ma’lumot va parollar bor: uni repozitoriyga qo‘ymang.
 

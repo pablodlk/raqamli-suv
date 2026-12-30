@@ -57,6 +57,9 @@ export function LoginScreen() {
               onChange={(e) => setLogin(e.target.value)}
               required
               autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               placeholder={t('Loginni kiriting')}
               className="w-full h-11 px-3.5 rounded-lg bg-canvas border border-line text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-500"
             />
@@ -73,6 +76,9 @@ export function LoginScreen() {
                 onChange={(e) => setPassword(e.target.value)}
                 required
                 autoComplete="current-password"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 placeholder="••••••••"
                 className="w-full h-11 pl-3.5 pr-10 rounded-lg bg-canvas border border-line text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-sky-500"
               />

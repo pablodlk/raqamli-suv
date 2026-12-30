@@ -1,10 +1,10 @@
 // The district's staff and the farmers each of them looks after. The server adds them by itself (see applyBuiltInRegister).
 // The repository can be read by others: phone numbers, logins and passwords must not be written here.
 
-import type { Register } from './register.ts';
+import type { Register, RegisterStaff } from './register.ts';
 
-/** Raise by one after changing the lists below, so that running servers add what is new. */
-export const BUILT_IN_REGISTER_VERSION = 1;
+/** Raise by one after adding a list below, and say in builtInRegister since which version it is there. */
+export const BUILT_IN_REGISTER_VERSION = 2;
 
 const STAFF: Record<string, string> = {
   xodim_01: 'Xakimov Obodbek',
@@ -416,9 +416,31 @@ const FARMERS: [staff: string[], farmers: [no: number, name: string][]][] = [
   ],
 ];
 
-export const BUILT_IN_REGISTER: Register = {
-  staff: Object.entries(STAFF).map(([id, name]) => ({ id, name, phone: '', tabletId: '', login: '', password: '', canals: null })),
-  farmers: FARMERS.flatMap(([staff, farmers]) =>
-    farmers.map(([no, name]) => ({ id: `fermer_${String(no).padStart(3, '0')}`, no, name, staff }))
-  ),
-};
+/** Heads of canals. Their passwords are made by the server, like everybody's. */
+const CHIEFS: RegisterStaff[] = ([[1, 30], [31, 60], [61, 90]] as [number, number][]).map((canals, i) => ({
+  id: `kanal_boshligi_${i + 1}`,
+  name: `Kanal boshlig‘i ${i + 1}`,
+  phone: '',
+  tabletId: `Kanal-${i + 1}`,
+  login: `kanal${i + 1}`,
+  password: '',
+  canals,
+}));
+
+export const chiefByUid = new Map(CHIEFS.map((c) => [c.id, c]));
+
+/** What a server that already has the given version still lacks; so whoever was deleted there does not come back. */
+export const builtInRegister = (since: number): Register => ({
+  staff: [
+    ...(since < 2 ? CHIEFS : []),
+    ...(since < 1
+      ? Object.entries(STAFF).map(([id, name]) => ({ id, name, phone: '', tabletId: '', login: '', password: '', canals: null }))
+      : []),
+  ],
+  farmers:
+    since < 1
+      ? FARMERS.flatMap(([staff, farmers]) =>
+          farmers.map(([no, name]) => ({ id: `fermer_${String(no).padStart(3, '0')}`, no, name, staff }))
+        )
+      : [],
+});

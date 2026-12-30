@@ -176,14 +176,18 @@ export async function sendHeartbeat(status: Record<string, unknown>): Promise<vo
   }
 }
 
-export async function fetchManagedAccounts(): Promise<ManagedAccount[]> {
+export interface ManagedAccounts {
+  accounts: ManagedAccount[];
+  /** False when the server has no disk of its own and forgets everything on a restart. */
+  permanent: boolean;
+}
+
+export async function fetchManagedAccounts(): Promise<ManagedAccounts> {
   const res = await fetch('/api/accounts', {
     credentials: 'include',
     headers: getAuthHeaders(),
   });
-  if (!res.ok) return [];
-  const json = (await res.json()) as { accounts?: ManagedAccount[] };
-  return Array.isArray(json.accounts) ? json.accounts : [];
+  return (await (await throwIfFailed(res)).json()) as ManagedAccounts;
 }
 
 export interface AccountCredential {
@@ -238,6 +242,7 @@ export async function createManagedAccount(input: {
 export async function updateManagedAccount(
   id: string,
   patch: {
+    login?: string;
     displayName?: string;
     tabletId?: string;
     assignedMassif?: string;

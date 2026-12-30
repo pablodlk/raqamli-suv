@@ -92,7 +92,11 @@ export function mergeRegister(
   for (const s of register.staff) {
     const known = operators.find((o) => o.id === s.id) ?? operators.find((o) => o.role === 'operator' && sameName(o.displayName, s.name));
     uidOf.set(s.id, String(known?.uid ?? s.id));
-    if (known) continue;
+    if (known) {
+      // The list in the code has no phone numbers; the file brings them later
+      if (!known.phone && s.phone) operators[operators.indexOf(known)] = { ...known, phone: s.phone, updatedAt: now };
+      continue;
+    }
     operators.push({
       id: s.id,
       uid: s.id,

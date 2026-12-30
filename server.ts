@@ -24,6 +24,7 @@ import {
 } from './src/lib/corrections.ts';
 import { createPasswordVault, newLogin, newPassword } from './server/credentials.ts';
 import { mergeRegister, parseRegister } from './server/register.ts';
+import { BUILT_IN_REGISTER, BUILT_IN_REGISTER_VERSION } from './server/registerData.ts';
 import { BACKUP_FORMAT, backupStamp, parseBackup, withoutSamples } from './server/backup.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -620,6 +621,18 @@ function addMissingAccounts(): number {
   return waiting.length;
 }
 
+/** Adds the staff and farmers written in the code, once per version, so that whoever is deleted later stays deleted. */
+function applyBuiltInRegister(): void {
+  if (!workspaceCache || Number(workspaceCache.settings?.registerVersion) >= BUILT_IN_REGISTER_VERSION) return;
+  writeServerBackup(`before-register-${backupStamp()}`);
+  const { uidOf: _uidOf, addedStaff, addedFarmers, assigned, ...lists } = mergeRegister(workspaceCache, BUILT_IN_REGISTER, new Date().toISOString());
+  saveWorkspace({ ...workspaceCache, ...lists });
+  const logins = addedStaff > 0 ? addMissingAccounts() : 0;
+  // Marked last: if the server stops halfway, the next start finishes the work
+  saveWorkspace({ ...workspaceCache, settings: { ...workspaceCache.settings, registerVersion: BUILT_IN_REGISTER_VERSION } });
+  console.log(`Built-in register: ${addedStaff} staff, ${addedFarmers} farmers, ${logins} logins added, ${assigned} farmers assigned.`);
+}
+
 function recordAudit(session: { uid: string; displayName: string }, action: string, target: string, summary: string): void {
   if (!workspaceCache) return;
   const entry = {
@@ -766,6 +779,8 @@ async function getWeather(): Promise<unknown[]> {
 }
 
 async function start() {
+  applyBuiltInRegister();
+
   const app = express();
   app.set('trust proxy', 1);
 
@@ -795,6 +810,7 @@ async function start() {
     saveWorkspace({ ...backup.workspace, version: 0, updatedAt: '' });
     if (backup.history) automation.replaceHistory(backup.history);
     syncCanalLog(backup.canalLog ?? []);
+    applyBuiltInRegister();
     res.json({ ok: true });
   });
 
@@ -1015,6 +1031,7 @@ async function start() {
       settings: sanitizeRecordObject(snap.settings),
     };
     saveWorkspace(initial);
+    applyBuiltInRegister();
     res.json({ workspace: workspaceCache, seeded: true });
   });
 

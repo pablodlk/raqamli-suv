@@ -29,15 +29,15 @@ Fermer botga `/start` yuborsa, bot uning Chat ID raqamini aytadi; dispetcher uni
 ## Zaxira nusxa
 
 **Sozlamalar → Zaxira nusxa** bo‘limida administrator barcha ma’lumotni (rasm va xodim hisoblari bilan) bitta faylga
-yuklab oladi va shu fayldan tiklaydi. Bepul tarifda buni har kuni qiling. Server har kuni `DATA_DIR/backups` ga ham
+yuklab oladi va shu fayldan tiklaydi. Buni muntazam qiling. Server har kuni `DATA_DIR/backups` ga ham
 nusxa yozadi (oxirgi 14 kun, rasmsiz); u faqat doimiy diskda saqlanib qoladi.
 
 ## Beta’dan haqiqiy ishga o‘tish
 
-1. Render’da pullik tarif va disk ulang, `DATA_DIR` ni disk manziliga qo‘ying (`render.yaml` izohida yozilgan).
+1. Render’da xizmat `0.5c-512mb` tarifida ekanini, `/var/data` diski ulanganini va `DATA_DIR=/var/data` turganini tekshiring.
 2. Kuchli parollar qo‘ying, GitHub repozitoriysini yopiq qiling.
 3. Sozlamalardan namuna ma’lumotlarni o‘chirib, haqiqiy fermerlarni kiriting.
 4. Planshetni dalada internetsiz sinang: login, samolyot rejimi, ochish va yopish, so‘ng aloqani yoqib rasm va joyni tekshirish.
 
-Hozir `render.yaml` bepul sinov tarifiga sozlangan. Doimiy saqlash uchun pullik tarif, disk va `DATA_DIR` kerak;
-bepul tarifda server qayta ishga tushganda xodim hisoblari va ma’lumotlar o‘chadi.
+`render.yaml` pullik `0.5c-512mb` tarifi va 1 GB doimiy diskka sozlangan: ma’lumotlar deploy va qayta ishga tushishda saqlanadi.
+Disksiz (bepul tarifda) server qayta ishga tushganda xodim hisoblari va ma’lumotlar o‘chadi.

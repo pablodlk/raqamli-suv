@@ -2,10 +2,13 @@ services:
   - type: web
     name: suv-nazorat
     runtime: node
-    # Trial setup: on the free plan accounts and data are erased on every deploy, restart
-    # and idle spin-down. For real use: plan "starter", a disk mounted at /var/data
-    # (disk: name, mountPath, sizeGB) and the variable DATA_DIR=/var/data.
-    plan: free
+    # Paid plan: only paid services can have a disk. Without the disk, accounts and data
+    # are erased on every deploy and restart. DATA_DIR must stay equal to mountPath.
+    plan: 0.5c-512mb
+    disk:
+      name: suv-data
+      mountPath: /var/data
+      sizeGB: 1
     region: frankfurt
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
@@ -15,6 +18,8 @@ services:
         value: "24"
       - key: NODE_ENV
         value: production
+      - key: DATA_DIR
+        value: /var/data
       - key: SESSION_SECRET
         generateValue: true
       - key: DASHBOARD_ADMIN_PASSWORD_HASH

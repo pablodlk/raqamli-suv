@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Award,
   BatteryFull,
@@ -16,6 +16,7 @@ import {
   ShieldBan,
   ShieldCheck,
   Trash2,
+  Upload,
   Users,
   Wifi,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import {
   deleteManagedAccount,
   fetchCredentials,
   fetchManagedAccounts,
+  importRegister,
   sendTelegramAlert,
   updateManagedAccount,
 } from '../lib/serverSync';
@@ -87,6 +89,7 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
   /** Passwords by account id while they are shown; empty most of the time, as others may see the screen. */
   const [shownPasswords, setShownPasswords] = useState<Map<string, string | null> | null>(null);
   const [busy, setBusy] = useState(false);
+  const registerRef = useRef<HTMLInputElement | null>(null);
 
   const loadAccounts = useCallback(async () => {
     if (!isLocalSession || !isDispatcherOrAdmin) return;
@@ -221,6 +224,16 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
     });
   };
 
+  const loadRegister = (file: File) => {
+    if (!window.confirm(t('«{file}» faylidagi xodim va fermerlar qo‘shiladi, bor ma’lumotlar o‘zgarmaydi. Davom etasizmi?', { file: file.name }))) return;
+    void run(async () => {
+      const added = await importRegister(await file.text());
+      await loadAccounts();
+      setShownPasswords(null);
+      setNotice(t('Qo‘shildi: {staff} ta xodim, {farmers} ta fermer, {logins} ta login.', { ...added }));
+    });
+  };
+
   const openAccountForm = (member: UserProfile | null) => {
     setAccError(null);
     setAccStaff(member);
@@ -336,6 +349,22 @@ export function TabletsView({ data, globalSearch }: TabletsViewProps) {
                 {t('Hammaga login yaratish')} ({noLogin.length})
               </button>
             )}
+            <button type="button" disabled={busy} onClick={() => registerRef.current?.click()} className={BTN}>
+              <Upload className="w-3.5 h-3.5 text-sky-400" />
+              {t('Ro‘yxatni yuklash')}
+            </button>
+            <input
+              ref={registerRef}
+              type="file"
+              accept="application/json,.json"
+              aria-label={t('Ro‘yxatni yuklash')}
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) loadRegister(file);
+              }}
+            />
             <button type="button" onClick={() => openAccountForm(null)} className={BTN_PRIMARY}>
               <Plus className="w-4 h-4" />
               {t('Yangi xodim logini')}

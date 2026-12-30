@@ -15,7 +15,7 @@ export function PWAInstallButton() {
         type="button"
         onClick={() => void install()}
         className="h-9 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shadow-sm transition-colors"
-        title="Ilovani planshet ekraniga o‘rnatish"
+        title={t('Ilovani planshet ekraniga o‘rnatish')}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
         <span className="hidden sm:inline">{t('O‘rnatish')}</span>
@@ -30,7 +30,7 @@ export function PWAInstallButton() {
           type="button"
           onClick={() => setShowIOSGuide(true)}
           className="h-9 px-3 rounded-lg bg-surface hover:bg-elevated border border-emerald-500/50 text-emerald-300 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          title="iPad / iPhone ekraniga qo‘shish"
+          title={t('iPad / iPhone ekraniga qo‘shish')}
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden sm:inline">{t('O‘rnatish')}</span>
@@ -41,13 +41,13 @@ export function PWAInstallButton() {
             <div className="w-full max-w-sm rounded-2xl bg-surface border border-line p-5 space-y-4 shadow-2xl">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-base font-bold text-white">
-                  iPad / iPhone ga o‘rnatish
+                  {t('iPad / iPhone ekraniga qo‘shish')}
                 </h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
                   className="p-1 rounded-lg text-slate-400 hover:text-white"
-                  aria-label="Yopish"
+                  aria-label={t('Yopish')}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -58,11 +58,7 @@ export function PWAInstallButton() {
                     1
                   </span>
                   <span>
-                    Safari pastki/yuqori panelidagi{' '}
-                    <strong className="text-white inline-flex items-center gap-1">
-                      Ulashish <Share className="w-3.5 h-3.5 inline" />
-                    </strong>{' '}
-                    tugmasini bosing.
+                    {t('Safari panelidagi «Ulashish» tugmasini bosing.')} <Share className="w-3.5 h-3.5 inline" />
                   </span>
                 </p>
                 <p className="flex items-center gap-2">
@@ -70,7 +66,7 @@ export function PWAInstallButton() {
                     2
                   </span>
                   <span>
-                    Ro‘yxatdan <strong className="text-white">«Bosh ekranga qo‘shish»</strong> bandini tanlang.
+                    {t('Ro‘yxatdan «Bosh ekranga qo‘shish» bandini tanlang.')}
                   </span>
                 </p>
               </div>
@@ -79,7 +75,7 @@ export function PWAInstallButton() {
                 onClick={() => setShowIOSGuide(false)}
                 className="w-full h-11 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm"
               >
-                Tushundim
+                {t('Tushundim')}
               </button>
             </div>
           </div>

@@ -1370,7 +1370,7 @@ export function TabletView({
                           placeholder="0.0"
                           className="flex-1 h-12 px-3 rounded-xl bg-canvas border-2 border-slate-700 text-base font-mono font-semibold text-sky-300 focus:outline-none focus:border-emerald-400"
                         />
-                        <span className="text-base font-semibold text-slate-200 w-8">ga</span>
+                        <span className="text-base font-semibold text-slate-200 w-8">{t('ga')}</span>
                       </div>
                     </div>
                   );

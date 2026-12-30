@@ -26,6 +26,12 @@ Sayt: http://localhost:3000. Sozlamalar uchun `.env.example` faylidan `.env` nus
 Bot tokenini kiriting, Sozlamalar bo‘limida guruh Chat ID ni yozib, xabarnomalarni yoqing.
 Fermer botga `/start` yuborsa, bot uning Chat ID raqamini aytadi; dispetcher uni fermer kartochkasiga yozadi.
 
+## Xodim va fermerlar ro‘yxati
+
+**Xodimlar → Ro‘yxatni yuklash** tugmasi tayyorlangan ro‘yxat faylidan xodim, fermer va kanal boshliqlarini qo‘shadi hamda
+hammaga login ochadi. Qayta yuklansa, faqat yetishmaganlari qo‘shiladi. Login va parollar shu yerdan Excel yoki Word faylda olinadi.
+Ro‘yxat faylida shaxsiy ma’lumot va parollar bor: uni repozitoriyga qo‘ymang.
+
 ## Zaxira nusxa
 
 **Sozlamalar → Zaxira nusxa** bo‘limida administrator barcha ma’lumotni (rasm va xodim hisoblari bilan) bitta faylga

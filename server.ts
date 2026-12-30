@@ -23,6 +23,7 @@ import {
   type CorrectionRequest,
 } from './src/lib/corrections.ts';
 import { createPasswordVault, newLogin, newPassword } from './server/credentials.ts';
+import { mergeRegister, parseRegister } from './server/register.ts';
 import { BACKUP_FORMAT, backupStamp, parseBackup, withoutSamples } from './server/backup.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -592,6 +593,32 @@ const loginTaken = (login: string): boolean =>
   [DEFAULT_ADMIN_LOGIN, DASHBOARD_ADMIN_LOGIN, CONFIGURED_LOGIN, ...accountsCache.map((a) => a.login)].some(
     (x) => x.toLowerCase() === login.toLowerCase()
   );
+
+/** One login and password for everybody of the staff list who has none. */
+function addMissingAccounts(): number {
+  const waiting = (workspaceCache?.operators ?? []).filter(
+    (o) => o.role === 'operator' && !o.tabletId && !accountsCache.some((a) => a.uid === o.uid)
+  );
+  const names = (workspaceCache?.operators ?? []).map((o) => ({ uid: o.uid, name: String(o.displayName) }));
+  let no = 1;
+  for (const member of waiting) {
+    const used = new Set((workspaceCache?.operators ?? []).map((o) => String(o.tabletId ?? '').toLowerCase()));
+    while (used.has(`planshet-${String(no).padStart(2, '0')}`)) no += 1;
+    const others = names.filter((n) => n.uid !== member.uid).map((n) => n.name);
+    addAccount(
+      {
+        login: newLogin(String(member.displayName), others, loginTaken),
+        password: newPassword(),
+        displayName: String(member.displayName),
+        role: 'operator',
+        tabletId: `Planshet-${String(no).padStart(2, '0')}`,
+        assignedMassif: String(member.assignedMassif ?? ''),
+      },
+      member
+    );
+  }
+  return waiting.length;
+}
 
 function recordAudit(session: { uid: string; displayName: string }, action: string, target: string, summary: string): void {
   if (!workspaceCache) return;
@@ -1471,32 +1498,49 @@ async function start() {
     res.json({ accounts: accountsCache.map(publicAccount) });
   });
 
-  /** One login and password for everybody of the staff register who has none. */
-  app.post('/api/accounts/bulk', adminOnly, (req: Request, res: Response) => {
-    const waiting = (workspaceCache?.operators ?? []).filter(
-      (o) => o.role === 'operator' && !o.tabletId && !accountsCache.some((a) => a.uid === o.uid)
-    );
-    const names = (workspaceCache?.operators ?? []).map((o) => ({ uid: o.uid, name: String(o.displayName) }));
-    let no = 1;
-    for (const member of waiting) {
-      const used = new Set((workspaceCache?.operators ?? []).map((o) => String(o.tabletId ?? '').toLowerCase()));
-      while (used.has(`planshet-${String(no).padStart(2, '0')}`)) no += 1;
-      const others = names.filter((n) => n.uid !== member.uid).map((n) => n.name);
+  /** Adds the staff and farmers of a register file, with a login for everybody. */
+  app.post('/api/register/import', adminOnly, (req: Request, res: Response) => {
+    const register = parseRegister(req.body, CANAL_COUNT);
+    if (!register) {
+      res.status(400).json({ error: 'Bu ro‘yxat fayli emas yoki u buzilgan. Hech narsa o‘zgartirilmadi.' });
+      return;
+    }
+    if (!workspaceCache) {
+      res.status(409).json({ error: 'Serverda hali ma’lumot yo‘q.' });
+      return;
+    }
+    writeServerBackup(`before-register-${backupStamp()}`);
+    const { uidOf, addedStaff, addedFarmers, ...lists } = mergeRegister(workspaceCache, register, new Date().toISOString());
+    saveWorkspace({ ...workspaceCache, ...lists });
+    syncCanalLog();
+    let logins = 0;
+    for (const s of register.staff) {
+      const member = workspaceCache.operators.find((o) => o.uid === uidOf.get(s.id));
+      if (!s.login || !member || member.tabletId || loginTaken(s.login) || accountsCache.some((a) => a.uid === member.uid)) continue;
       addAccount(
         {
-          login: newLogin(String(member.displayName), others, loginTaken),
-          password: newPassword(),
+          login: s.login,
+          password: s.password,
           displayName: String(member.displayName),
           role: 'operator',
-          tabletId: `Planshet-${String(no).padStart(2, '0')}`,
-          assignedMassif: String(member.assignedMassif ?? ''),
+          tabletId: s.tabletId || s.login,
+          assignedMassif: '',
         },
         member
       );
+      logins += 1;
     }
+    logins += addMissingAccounts();
     const session = getRequestSession(req);
-    if (session && waiting.length > 0) recordAudit(session, 'LOGIN_YARATILDI', 'all', `${waiting.length} ta xodimga login va parol yaratildi`);
-    res.json({ created: waiting.length });
+    if (session) recordAudit(session, 'RO‘YXAT_YUKLANDI', 'all', `${addedStaff} ta xodim, ${addedFarmers} ta fermer, ${logins} ta login`);
+    res.json({ staff: addedStaff, farmers: addedFarmers, logins });
+  });
+
+  app.post('/api/accounts/bulk', adminOnly, (req: Request, res: Response) => {
+    const created = addMissingAccounts();
+    const session = getRequestSession(req);
+    if (session && created > 0) recordAudit(session, 'LOGIN_YARATILDI', 'all', `${created} ta xodimga login va parol yaratildi`);
+    res.json({ created });
   });
 
   app.get('/api/accounts/credentials', adminOnly, (req: Request, res: Response) => {

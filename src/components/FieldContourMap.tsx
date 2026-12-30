@@ -1070,7 +1070,7 @@ export function PaxtachiFieldsMap({
                     key={`bg_lbl_${c.id}`}
                     position={c.center}
                     onClick={() => setSelectedBg(c)}
-                    title={`Bo‘sh kontur ${c.code} — ${c.ha} ga`}
+                    title={`${t('Bo‘sh kontur')} ${c.code} — ${c.ha} ${t('ga')}`}
                     zIndex={isSel ? 28 : 10}
                   >
                     <div
@@ -1080,7 +1080,7 @@ export function PaxtachiFieldsMap({
                           : 'bg-slate-950/80 border-sky-400/50 text-sky-200 hover:bg-slate-900'
                       }`}
                     >
-                      {c.code} · {c.ha} ga
+                      {c.code} · {c.ha} {t('ga')}
                     </div>
                   </AdvancedMarker>
                 );
@@ -1138,7 +1138,7 @@ export function PaxtachiFieldsMap({
             {operatorGps && (
               <AdvancedMarker
                 position={{ lat: operatorGps.lat, lng: operatorGps.lng }}
-                title="Sizning joylashuvingiz"
+                title={t('Sizning joylashuvingiz')}
                 zIndex={45}
               >
                 <div className="relative flex items-center justify-center">

@@ -311,6 +311,23 @@ export async function clearSampleData(): Promise<void> {
 }
 
 /** Gives a head of canals exactly these canals. */
+export interface RegisterResult {
+  staff: number;
+  farmers: number;
+  logins: number;
+}
+
+/** Adds the staff and farmers of a register file; whatever is on the server already stays. */
+export async function importRegister(json: string): Promise<RegisterResult> {
+  const res = await fetch('/api/register/import', {
+    method: 'POST',
+    credentials: 'include',
+    headers: getAuthHeaders(),
+    body: json,
+  });
+  return (await (await throwIfFailed(res)).json()) as RegisterResult;
+}
+
 export async function assignCanals(uid: string, canals: number[]): Promise<void> {
   await throwIfFailed(
     await fetch('/api/canals/assign', {

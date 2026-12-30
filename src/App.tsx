@@ -24,7 +24,7 @@ import { useWorkspaceData } from './hooks/useWorkspaceData';
 import { patchDocRecord } from './lib/dataOps';
 import { isSampleFarmer } from './lib/localStore';
 import { usePendingItems } from './hooks/usePendingItems';
-import { setLang, t, tData, useLang } from './lib/i18n';
+import { t, tData, useLang } from './lib/i18n';
 import type { DashboardSection, WorkspaceMode } from './types';
 
 function MainApp() {
@@ -53,11 +53,6 @@ function MainApp() {
     if (!authReady || !profile || !isDispatcherOrAdmin) return;
     setActiveSection('overview');
   }, [authReady, profile?.uid, isDispatcherOrAdmin]);
-
-  // The tablet screen exists only in Latin Uzbek so far; another language would give a mixed screen
-  useEffect(() => {
-    if (profile && mode === 'tablet') setLang('uz');
-  }, [profile, mode]);
 
   // Read new messages aloud on the tablet: the operator's hands and eyes are often busy
   const announced = useRef<Set<string> | null>(null);

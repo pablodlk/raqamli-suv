@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { newPassword, passwordFrom } from '../src/lib/password.ts';
 
 /**
  * Passwords are checked against their hash. The administrator also hands them out on a printed list,
@@ -33,6 +34,18 @@ export function createPasswordVault(keyFile: string) {
       }
     },
   };
+}
+
+/**
+ * First password of somebody on the staff list. It follows from the server's secret, so when the data is lost
+ * the same password comes back and the lists already handed out stay valid. Random without a strong secret.
+ */
+export function staffPassword(secret: string | undefined, uid: string): string {
+  if (!secret || secret.length < 32) return newPassword();
+  return passwordFrom((attempt) => {
+    const digest = crypto.createHmac('sha512', secret).update(`staff-password:${uid}:${attempt}`).digest();
+    return Uint32Array.from({ length: 16 }, (_, i) => digest.readUInt32BE(i * 4));
+  });
 }
 
 /** "Xakimov Obodbek" → "xakimov"; with the first name too when the family name is shared. */

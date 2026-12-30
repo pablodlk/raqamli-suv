@@ -22,8 +22,7 @@ import {
   type CorrectionLists,
   type CorrectionRequest,
 } from './src/lib/corrections.ts';
-import { createPasswordVault, newLogin } from './server/credentials.ts';
-import { newPassword } from './src/lib/password.ts';
+import { createPasswordVault, newLogin, staffPassword } from './server/credentials.ts';
 import { mergeRegister, parseRegister } from './server/register.ts';
 import { BUILT_IN_REGISTER_VERSION, builtInRegister, chiefByUid } from './server/registerData.ts';
 import { BACKUP_FORMAT, backupStamp, parseBackup, withoutSamples } from './server/backup.ts';
@@ -611,7 +610,7 @@ function addMissingAccounts(): number {
     addAccount(
       {
         login: chief && !loginTaken(chief.login) ? chief.login : newLogin(String(member.displayName), others, loginTaken),
-        password: newPassword(),
+        password: staffPassword(process.env.SESSION_SECRET, String(member.uid)),
         displayName: String(member.displayName),
         role: 'operator',
         tabletId: String(member.tabletId || chief?.tabletId || `Planshet-${String(no).padStart(2, '0')}`),
@@ -630,7 +629,7 @@ function renewPasswords(): number {
   accountsCache = accountsCache.map((a) => {
     if (a.role !== 'operator') return a;
     renewed += 1;
-    const password = newPassword();
+    const password = staffPassword(process.env.SESSION_SECRET, a.uid);
     return { ...a, passwordHash: hashPassword(password), passwordSealed: vault.seal(password), updatedAt: now };
   });
   if (renewed > 0) saveAccounts();
@@ -1065,6 +1064,8 @@ async function start() {
     };
     saveWorkspace(initial);
     applyBuiltInRegister();
+    // The browser's copy may already carry the register's version, while the logins are gone from the server
+    addMissingAccounts();
     res.json({ workspace: workspaceCache, seeded: true });
   });
 
